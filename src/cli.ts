@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
 
-import { Command } from "commander";
+import { Command, CommanderError } from "commander";
 import pc from "picocolors";
+import { isAddress } from "viem";
 
 import { checkAuthorization } from "./checks/c3-authorization.js";
 import { parseManifest } from "./manifest.js";
@@ -183,6 +184,14 @@ async function runCheck(
     return EXIT.runtimeError;
   }
 
+  const expectedPayTo = options.expectedPayTo ?? config.expectedPayTo;
+  // The environment path validates this through config.ts; a CLI flag bypasses
+  // that schema and would otherwise surface as a seller conformance failure.
+  if (expectedPayTo !== undefined && !isAddress(expectedPayTo)) {
+    console.error(pc.red(`--expected-pay-to must be a 0x-prefixed EVM address, got ${JSON.stringify(expectedPayTo)}`));
+    return EXIT.runtimeError;
+  }
+
   let fetched: FetchedResponse;
   try {
     fetched = await fetchResponse(url, timeoutMs);
@@ -193,7 +202,6 @@ async function runCheck(
     return EXIT.runtimeError;
   }
 
-  const expectedPayTo = options.expectedPayTo ?? config.expectedPayTo;
   const results = checkChallenge({
     status: fetched.status,
     headers: fetched.headers,
@@ -604,6 +612,13 @@ program
   .description("Black-box conformance checks for x402 paid HTTP APIs on the Kite chain")
   .version(VERSION);
 
+// Commander exits 1 on usage errors (unknown option, missing value, extra
+// argument) by default. In this CLI 1 means "critical conformance failure",
+// so a typo would be reported to CI as a verdict against the seller. Turn
+// Commander's own errors into exceptions and map them to the documented
+// runtime-error code 3; help/version still exit 0.
+program.exitOverride();
+
 function loadConfigOrExit(): Config | undefined {
   try {
     return loadConfig();
@@ -745,6 +760,10 @@ program
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {
+  // Help and version are successful exits, not errors. Commander throws them
+  // once exitOverride is active; keep their code 0 and do not print them as a
+  // failure on stderr.
+  if (error instanceof CommanderError && error.exitCode === EXIT.ok) return;
   console.error(pc.red(error instanceof Error ? error.message : String(error)));
   process.exitCode = EXIT.runtimeError;
 });

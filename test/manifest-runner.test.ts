@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
+import { getAddress } from "viem";
 import { describe, expect, it } from "vitest";
 
 import { sameOrigin } from "../src/cli.js";
@@ -436,6 +437,45 @@ describe("manifest runner regression guards", () => {
     ).rejects.toThrow(/conflicting amount aliases/);
   });
 
+  it("rejects conflicting payTo aliases instead of recording only the first receiver", async () => {
+    const other = `0x${"3".repeat(40)}`;
+    await expect(
+      runManifestProbes({
+        entries: [...entries],
+        baseUrl: "https://seller.example",
+        source: "static-file",
+        fetcher: fakeFetcher({
+          "/v1/echo": goodResponse({ recipient: other }),
+        }),
+      }),
+    ).rejects.toThrow(/conflicting payTo aliases/);
+  });
+
+  it("rejects conflicting network aliases instead of recording only the first chain", async () => {
+    await expect(
+      runManifestProbes({
+        entries: [...entries],
+        baseUrl: "https://seller.example",
+        source: "static-file",
+        fetcher: fakeFetcher({
+          "/v1/echo": goodResponse({ chainId: "eip155:2366" }),
+        }),
+      }),
+    ).rejects.toThrow(/conflicting network aliases/);
+  });
+
+  it("accepts both payTo aliases when their values agree", async () => {
+    const run = await runManifestProbes({
+      entries: [...entries],
+      baseUrl: "https://seller.example",
+      source: "static-file",
+      fetcher: fakeFetcher({
+        "/v1/echo": goodResponse({ recipient: PAY_TO }),
+      }),
+    });
+    expect(run.results.every((result) => result.status === "pass")).toBe(true);
+  });
+
   it("accepts both amount aliases when their values agree", async () => {
     const run = await runManifestProbes({
       entries: [...entries],
@@ -446,6 +486,31 @@ describe("manifest runner regression guards", () => {
       }),
     });
     expect(run.results.find((result) => result.id === "c1.amount-match")?.status).toBe("pass");
+  });
+
+  it("treats checksummed and lowercase address aliases as the same observed receiver", async () => {
+    const receiver = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+    const run = await runManifestProbes({
+      entries: [{ ...entries[0], payTo: receiver }],
+      baseUrl: "https://seller.example",
+      source: "static-file",
+      fetcher: fakeFetcher({
+        "/v1/echo": goodResponse({ payTo: getAddress(receiver), recipient: receiver }),
+      }),
+    });
+    expect(run.results.find((result) => result.id === "c1.pay-to-match")?.status).toBe("pass");
+  });
+
+  it("treats CAIP-2 and bare numeric chain ids as the same observed network", async () => {
+    const run = await runManifestProbes({
+      entries: [...entries],
+      baseUrl: "https://seller.example",
+      source: "static-file",
+      fetcher: fakeFetcher({
+        "/v1/echo": goodResponse({ chainId: 2368 }),
+      }),
+    });
+    expect(run.results.find((result) => result.id === "c1.network-match")?.status).toBe("pass");
   });
 
   it("skips value assertions when the response is not a challenge", async () => {

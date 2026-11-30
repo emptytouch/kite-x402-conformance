@@ -1,4 +1,4 @@
-import { concat, encodeAbiParameters, numberToHex, recoverAddress } from "viem";
+import { concat, encodeAbiParameters, getAddress, numberToHex, recoverAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 
@@ -669,5 +669,108 @@ describe("C3 — authorisation", () => {
     expect(
       failing.some((r) => (r.detail ?? "").includes("conflicting aliases")),
     ).toBe(true);
+  });
+
+  it("fails closed when the quote carries conflicting payTo aliases", async () => {
+    // payTo + recipient with different addresses: a client following one alias
+    // pays a different receiver than the one C3 bound, yet both checks were green.
+    const other = "0x2222222222222222222222222222222222222222";
+    const conflictingQuote = { recipient: other };
+    const results = byId(
+      await checkAuthorization(
+        input(
+          challenge(conflictingQuote),
+          await payment({ accepted: option(conflictingQuote) }),
+        ),
+      ),
+    );
+    const failing = Object.values(results).filter((r) => r.status === "fail");
+    expect(failing.length).toBeGreaterThan(0);
+    expect(
+      failing.some((r) => (r.detail ?? "").includes("conflicting aliases")),
+    ).toBe(true);
+  });
+
+  it("fails closed when the quote carries conflicting network aliases", async () => {
+    const conflictingQuote = { chainId: "eip155:2366" };
+    const results = byId(
+      await checkAuthorization(
+        input(
+          challenge(conflictingQuote),
+          await payment({ accepted: option(conflictingQuote) }),
+        ),
+      ),
+    );
+    const failing = Object.values(results).filter((r) => r.status === "fail");
+    expect(failing.length).toBeGreaterThan(0);
+    expect(
+      failing.some((r) => (r.detail ?? "").includes("conflicting aliases")),
+    ).toBe(true);
+  });
+
+  it("accepts an accepted payload that echoes the network as chain", async () => {
+    // docs/CHECKS.md lists network / chainId / chain as one alias set, shared
+    // by C2 and C3. The accepted side omitted `chain`, so a legal echo failed.
+    const echoed = option();
+    delete echoed["network"];
+    echoed["chain"] = "eip155:2368";
+    const results = byId(
+      await checkAuthorization(input(challenge(), await payment({ accepted: echoed }))),
+    );
+    expect(results["c3.accepted-binding"]?.status).toBe("pass");
+    expect(Object.values(results).every((r) => r.status === "pass")).toBe(true);
+  });
+
+  it("treats a bare numeric chain id as the same accepted network", async () => {
+    const echoed = option({ chainId: 2368 });
+    delete echoed["network"];
+    const results = byId(
+      await checkAuthorization(input(challenge(), await payment({ accepted: echoed }))),
+    );
+    expect(results["c3.accepted-binding"]?.status).toBe("pass");
+    expect(Object.values(results).every((r) => r.status === "pass")).toBe(true);
+  });
+
+  it("accepts a checksummed receiver alias against a lowercase echo", async () => {
+    const receiver = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+    const results = byId(
+      await checkAuthorization(
+        input(
+          challenge({ payTo: getAddress(receiver), recipient: receiver }),
+          await payment({
+            accepted: option({ payTo: getAddress(receiver), recipient: receiver }),
+            auth: { to: receiver },
+          }),
+        ),
+      ),
+    );
+    expect(results["c3.accepted-binding"]?.status).toBe("pass");
+    expect(Object.values(results).every((r) => r.status === "pass")).toBe(true);
+  });
+
+  it("does not fail a clean payment because another advertised option is ambiguous", async () => {
+    const ambiguous = option({ amount: "9999", maxAmountRequired: "1" });
+    const clean = option();
+    const twoOptions = { x402Version: 2, accepts: [ambiguous, clean] };
+    const results = byId(
+      await checkAuthorization(input(twoOptions, await payment({ accepted: clean }))),
+    );
+    expect(results["c3.challenge"]?.status).toBe("pass");
+    expect(results["c3.accepted-binding"]?.status).toBe("pass");
+    expect(Object.values(results).every((r) => r.status === "pass")).toBe(true);
+  });
+
+  it("fails closed when accepted is missing and the fallback option is ambiguous", async () => {
+    const conflictingQuote = { amount: "1000000", maxAmountRequired: "1" };
+    const results = byId(
+      await checkAuthorization(
+        input(
+          challenge(conflictingQuote),
+          await payment({ accepted: null, auth: { value: "1000000" } }),
+        ),
+      ),
+    );
+    expect(results["c3.accepted-binding"]?.status).toBe("fail");
+    expect(results["c3.accepted-binding"]?.detail).toMatch(/conflicting aliases/);
   });
 });

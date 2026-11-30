@@ -43,8 +43,10 @@ import { decodeHeaderValue } from "../wire.js";
 import {
   AMOUNT_ALIASES,
   asRecord,
+  normaliseAddress,
   pickPaymentOptions,
   pickRaw,
+  pickRawWithConflict,
   pickRecord,
   pickString,
   pickStringWithConflict,
@@ -64,7 +66,22 @@ const MAX_UINT256 = (1n << 256n) - 1n;
 
 const ASSET_KEYS = ["asset", "token", "assetAddress"] as const;
 const PAY_TO_KEYS = ["payTo", "payToAddress", "recipient", "receiver"] as const;
+const NETWORK_KEYS = ["network", "chainId", "chain"] as const;
 const AMOUNT_KEYS = AMOUNT_ALIASES;
+
+/** Render the aliases that disagreed inside one record, for a stable diagnostic. */
+function conflictDetail(
+  record: Record<string, unknown>,
+  aliases: readonly string[],
+): string {
+  return aliases.map((key) => `${key}=${String(record[key])}`).join(", ");
+}
+
+/** CAIP-2 and bare numeric chain ids are the same network, not a conflict. */
+function networkKey(raw: unknown): string | undefined {
+  const id = chainIdFromNetworkField(raw);
+  return id === undefined ? undefined : String(id);
+}
 
 const ID = {
   challenge: "c3.challenge",
@@ -317,20 +334,44 @@ function acceptanceDeviations(
     );
   }
 
-  const optionNetwork = matchNetwork(pickRaw(option, ["network", "chainId", "chain"]), expectedNetwork).normalised;
-  const acceptedNetwork = matchNetwork(pickRaw(accepted, ["network", "chainId"]), expectedNetwork).normalised;
+  const optionNetworkRead = pickRawWithConflict(option, [...NETWORK_KEYS], networkKey);
+  const acceptedNetworkRead = pickRawWithConflict(accepted, [...NETWORK_KEYS], networkKey);
+  if (optionNetworkRead.conflicting.length > 0) {
+    deviations.push(`option network has conflicting aliases: ${conflictDetail(option, NETWORK_KEYS)}`);
+  }
+  if (acceptedNetworkRead.conflicting.length > 0) {
+    deviations.push(`accepted network has conflicting aliases: ${conflictDetail(accepted, NETWORK_KEYS)}`);
+  }
+  const optionNetwork = matchNetwork(optionNetworkRead.value, expectedNetwork).normalised;
+  const acceptedNetwork = matchNetwork(acceptedNetworkRead.value, expectedNetwork).normalised;
   if (optionNetwork === null || acceptedNetwork === null || optionNetwork !== acceptedNetwork) {
     deviations.push(`network: option=${String(optionNetwork)} accepted=${String(acceptedNetwork)}`);
   }
 
-  const optionAsset = pickString(option, ASSET_KEYS);
-  const acceptedAsset = pickString(accepted, ASSET_KEYS);
+  const optionAssetRead = pickStringWithConflict(option, [...ASSET_KEYS], normaliseAddress);
+  const acceptedAssetRead = pickStringWithConflict(accepted, [...ASSET_KEYS], normaliseAddress);
+  if (optionAssetRead.conflicting.length > 0) {
+    deviations.push(`option asset has conflicting aliases: ${conflictDetail(option, ASSET_KEYS)}`);
+  }
+  if (acceptedAssetRead.conflicting.length > 0) {
+    deviations.push(`accepted asset has conflicting aliases: ${conflictDetail(accepted, ASSET_KEYS)}`);
+  }
+  const optionAsset = optionAssetRead.value;
+  const acceptedAsset = acceptedAssetRead.value;
   if (!sameAddress(optionAsset, acceptedAsset)) {
     deviations.push(`asset: option=${optionAsset ?? "missing"} accepted=${acceptedAsset ?? "missing"}`);
   }
 
-  const optionPayTo = pickString(option, PAY_TO_KEYS);
-  const acceptedPayTo = pickString(accepted, PAY_TO_KEYS);
+  const optionPayToRead = pickStringWithConflict(option, [...PAY_TO_KEYS], normaliseAddress);
+  const acceptedPayToRead = pickStringWithConflict(accepted, [...PAY_TO_KEYS], normaliseAddress);
+  if (optionPayToRead.conflicting.length > 0) {
+    deviations.push(`option payTo has conflicting aliases: ${conflictDetail(option, PAY_TO_KEYS)}`);
+  }
+  if (acceptedPayToRead.conflicting.length > 0) {
+    deviations.push(`accepted payTo has conflicting aliases: ${conflictDetail(accepted, PAY_TO_KEYS)}`);
+  }
+  const optionPayTo = optionPayToRead.value;
+  const acceptedPayTo = acceptedPayToRead.value;
   if (!sameAddress(optionPayTo, acceptedPayTo)) {
     deviations.push(`payTo: option=${optionPayTo ?? "missing"} accepted=${acceptedPayTo ?? "missing"}`);
   }
@@ -344,6 +385,35 @@ function acceptanceDeviations(
   }
 
   return deviations;
+}
+
+/**
+ * Conflicts inside one advertised option.
+ *
+ * Used only when there is no accepted echo to select a specific option: then
+ * the fallback `accepts[0]` must be unambiguous before C3 binds anything to it.
+ * An unrelated ambiguous option must not block a payment that clearly selected
+ * another clean option.
+ */
+function optionAliasConflicts(option: Record<string, unknown>): string[] {
+  const conflicts: string[] = [];
+  const networkRead = pickRawWithConflict(option, [...NETWORK_KEYS], networkKey);
+  if (networkRead.conflicting.length > 0)
+    conflicts.push(`network: ${conflictDetail(option, NETWORK_KEYS)}`);
+
+  for (const [label, keys] of [
+    ["asset", ASSET_KEYS],
+    ["payTo", PAY_TO_KEYS],
+  ] as const) {
+    const read = pickStringWithConflict(option, [...keys], normaliseAddress);
+    if (read.conflicting.length > 0)
+      conflicts.push(`${label}: ${conflictDetail(option, keys)}`);
+  }
+
+  const amountRead = pickStringWithConflict(option, [...AMOUNT_KEYS]);
+  if (amountRead.conflicting.length > 0)
+    conflicts.push(`amount: ${conflictDetail(option, AMOUNT_KEYS)}`);
+  return conflicts;
 }
 
 /**
@@ -428,6 +498,9 @@ export async function checkAuthorization(input: AuthorizationInput): Promise<Che
     skipRemaining(results, ID.challenge, "no payment option to evaluate the payment against");
     return results;
   }
+  // Do not reject all options here. A challenge may advertise a bad option and
+  // a good one; the accepted echo below tells us which one the client used.
+  // Rejecting every option would turn a valid payment into a false failure.
   results.push(pass(ID.challenge, titleOf(ID.challenge), "decoded, with at least one payment option"));
 
   // ------------------------------------------------------------------ payment
@@ -464,6 +537,9 @@ export async function checkAuthorization(input: AuthorizationInput): Promise<Che
       : options.find((candidate) => acceptanceDeviations(candidate, accepted, input.expectedNetwork).length === 0);
   const option = matchingOption ?? (options[0] as Record<string, unknown>);
   const selectedIsEcho = matchingOption !== undefined;
+  // Without an accepted echo there is no evidence for choosing a later option;
+  // the fallback option itself must be unambiguous before we bind to it.
+  const fallbackConflicts = accepted === undefined ? optionAliasConflicts(option) : [];
 
   const challengeScheme = pickString(option, ["scheme"]);
   const challengeNetworkRaw = pickRaw(option, ["network", "chainId", "chain"]);
@@ -542,14 +618,19 @@ export async function checkAuthorization(input: AuthorizationInput): Promise<Che
 
   // ---------------------------------------------------------- accepted binding
   if (accepted === undefined) {
+    const ambiguity =
+      fallbackConflicts.length === 0
+        ? ""
+        : ` The fallback option also has conflicting aliases: ${fallbackConflicts.join("; ")}.`;
     results.push(
       fail(
         ID.acceptedBinding,
         titleOf(ID.acceptedBinding),
         "payload.accepted is missing. The v2 payload schema requires an echo of the accepted requirements, " +
-          "and the reference facilitator dereferences `payload.accepted.network`, so this payload is rejected as invalid_payload",
+          "and the reference facilitator dereferences `payload.accepted.network`, so this payload is rejected as invalid_payload." +
+          ambiguity,
         "critical",
-        { advertisedOptions: options.length },
+        { advertisedOptions: options.length, fallbackConflicts },
       ),
     );
   } else if (selectedIsEcho) {

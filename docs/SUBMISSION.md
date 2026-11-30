@@ -48,18 +48,19 @@ $ npm run check
  RUN  v2.1.9
  ✓ test/wire.test.ts (8 tests)
  ✓ test/networks.test.ts (9 tests)
- ✓ test/c5-replay-idempotency.test.ts (32 tests)
+ ✓ test/eip712.test.ts (16 tests)
+ ✓ test/c2-challenge.test.ts (28 tests)
  ✓ test/c4-settlement-order.test.ts (25 tests)
  ✓ test/c1-manifest.test.ts (29 tests)
- ✓ test/c2-challenge.test.ts (23 tests)
- ✓ test/eip712.test.ts (16 tests)
- ✓ test/c3-authorization.test.ts (47 tests)
+ ✓ test/c5-replay-idempotency.test.ts (32 tests)
+ ✓ test/c3-authorization.test.ts (54 tests)
+ ✓ test/manifest-runner.test.ts (36 tests)
  ✓ test/settlement-order-runner.test.ts (18 tests)
  ✓ test/replay-runner.test.ts (20 tests)
- ✓ test/manifest-runner.test.ts (31 tests)
+ ✓ test/cli-usage-exit.test.ts (7 tests)
 
- Test Files  11 passed (11)
-      Tests  258 passed (258)
+ Test Files  12 passed (12)
+      Tests  282 passed (282)
 
 > tsc -p tsconfig.build.json
 exit=0

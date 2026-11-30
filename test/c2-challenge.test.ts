@@ -1,3 +1,4 @@
+import { getAddress } from "viem";
 import { describe, expect, it } from "vitest";
 
 import { checkChallenge, type ChallengeInput } from "../src/checks/c2-challenge.js";
@@ -207,5 +208,59 @@ describe("C2 — 402 challenge structure", () => {
   it("accepts both amount aliases when their values agree", () => {
     const results = byId(checkChallenge(input(challenge({ amount: "1000" }))));
     expect(results["c2.amount"]?.status).toBe("pass");
+  });
+
+  it("fails closed when payTo aliases disagree (funds would go to two addresses)", () => {
+    // payTo + recipient with different addresses previously gave c2.pay-to=pass
+    // on the first alias while a client using the other alias pays elsewhere.
+    const other = "0x2222222222222222222222222222222222222222";
+    const results = byId(checkChallenge(input(challenge({ recipient: other }))));
+    expect(results["c2.pay-to"]?.status).toBe("fail");
+    expect(results["c2.pay-to"]?.detail).toMatch(/aliases disagree/);
+    // The match check must not endorse a receiver from an ambiguous quote.
+    expect(results["c2.pay-to-match"]?.status).not.toBe("pass");
+  });
+
+  it("fails closed when asset aliases disagree", () => {
+    const other = "0x9999999999999999999999999999999999999999";
+    const results = byId(checkChallenge(input(challenge({ token: other }))));
+    expect(results["c2.asset"]?.status).toBe("fail");
+    expect(results["c2.asset"]?.detail).toMatch(/aliases disagree/);
+  });
+
+  it("fails closed when network aliases disagree", () => {
+    const results = byId(checkChallenge(input(challenge({ chainId: "eip155:2366" }))));
+    expect(results["c2.network"]?.status).toBe("fail");
+    expect(results["c2.network"]?.detail).toMatch(/aliases disagree/);
+  });
+
+  it("accepts same-value aliases for payTo, asset and network", () => {
+    const results = byId(
+      checkChallenge(
+        input(
+          challenge({
+            recipient: PAY_TO,
+            token: ASSET,
+            chainId: "eip155:2368",
+          }),
+        ),
+      ),
+    );
+    expect(results["c2.pay-to"]?.status).toBe("pass");
+    expect(results["c2.asset"]?.status).toBe("pass");
+    expect(results["c2.network"]?.status).toBe("pass");
+  });
+
+  it("treats checksummed and lowercase address aliases as the same account", () => {
+    const receiver = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+    const results = byId(
+      checkChallenge(
+        input(
+          challenge({ payTo: getAddress(receiver), recipient: receiver, token: getAddress(ASSET) }),
+        ),
+      ),
+    );
+    expect(results["c2.pay-to"]?.status).toBe("pass");
+    expect(results["c2.asset"]?.status).toBe("pass");
   });
 });

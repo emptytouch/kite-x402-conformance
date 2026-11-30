@@ -1,15 +1,17 @@
 import { isAddress } from "viem";
 import { z } from "zod";
 
-import { KITE_NETWORKS, matchNetwork, type KiteNetworkName } from "../networks.js";
+import { chainIdFromNetworkField, KITE_NETWORKS, matchNetwork, type KiteNetworkName } from "../networks.js";
 import { decodeHeaderValue, findHeader } from "../wire.js";
 import {
   AMOUNT_ALIASES,
   asRecord,
+  normaliseAddress,
   pickPaymentOption,
   pickRaw,
   pickString,
   pickStringWithConflict,
+  pickRawWithConflict,
   unsafeIntegerFields,
 } from "./parse.js";
 import { fail, pass, skip, type CheckResult } from "./types.js";
@@ -151,20 +153,47 @@ export function checkChallenge(input: ChallengeInput): CheckResult[] {
       : fail("c2.scheme", "scheme is exact", `expected scheme=exact, got ${JSON.stringify(scheme ?? null)}`, "critical"),
   );
 
-  const advertisedNetwork = pickRaw(accept, FIELD_ALIASES.network);
+  const networkRead = pickRawWithConflict(accept, FIELD_ALIASES.network, (raw) => {
+    const id = chainIdFromNetworkField(raw);
+    return id === undefined ? undefined : String(id);
+  });
+  const advertisedNetwork = networkRead.value;
   const networkMatch = matchNetwork(advertisedNetwork, input.expectedNetwork);
+  const networkConflict =
+    networkRead.conflicting.length > 0
+      ? `network aliases disagree: ${networkRead.conflicting
+          .map((key) => `${key}=${String(accept[key])}`)
+          .join(", ")}`
+      : undefined;
   results.push(
-    networkMatch.ok
-      ? pass("c2.network", "network matches expected Kite chain", networkMatch.reason, "critical", {
-          normalised: networkMatch.normalised,
+    networkConflict !== undefined
+      ? fail("c2.network", "network matches expected Kite chain", networkConflict, "critical", {
+          conflictingAliases: networkRead.conflicting,
         })
-      : fail("c2.network", "network matches expected Kite chain", networkMatch.reason, "critical", {
-          normalised: networkMatch.normalised,
-        }),
+      : networkMatch.ok
+        ? pass("c2.network", "network matches expected Kite chain", networkMatch.reason, "critical", {
+            normalised: networkMatch.normalised,
+          })
+        : fail("c2.network", "network matches expected Kite chain", networkMatch.reason, "critical", {
+            normalised: networkMatch.normalised,
+          }),
   );
 
-  const asset = pickString(accept, FIELD_ALIASES.asset);
-  if (asset === undefined) {
+  const assetRead = pickStringWithConflict(accept, FIELD_ALIASES.asset, normaliseAddress);
+  const asset = assetRead.value;
+  const assetConflict =
+    assetRead.conflicting.length > 0
+      ? `asset aliases disagree: ${assetRead.conflicting
+          .map((key) => `${key}=${String(accept[key])}`)
+          .join(", ")}`
+      : undefined;
+  if (assetConflict !== undefined) {
+    results.push(
+      fail("c2.asset", "asset address is valid", assetConflict, "critical", {
+        conflictingAliases: assetRead.conflicting,
+      }),
+    );
+  } else if (asset === undefined) {
     results.push(
       fail(
         "c2.asset",
@@ -180,8 +209,21 @@ export function checkChallenge(input: ChallengeInput): CheckResult[] {
     results.push(fail("c2.asset", "asset address is valid", `not a valid EVM address: "${asset}"`, "critical", { asset }));
   }
 
-  const payTo = pickString(accept, FIELD_ALIASES.payTo);
-  if (payTo === undefined) {
+  const payToRead = pickStringWithConflict(accept, FIELD_ALIASES.payTo, normaliseAddress);
+  const payTo = payToRead.value;
+  const payToConflict =
+    payToRead.conflicting.length > 0
+      ? `payTo aliases disagree: ${payToRead.conflicting
+          .map((key) => `${key}=${String(accept[key])}`)
+          .join(", ")}`
+      : undefined;
+  if (payToConflict !== undefined) {
+    results.push(
+      fail("c2.pay-to", "payTo is a valid address", payToConflict, "critical", {
+        conflictingAliases: payToRead.conflicting,
+      }),
+    );
+  } else if (payTo === undefined) {
     results.push(fail("c2.pay-to", "payTo is a valid address", "no payTo field in the payment option"));
   } else if (!isAddress(payTo)) {
     results.push(fail("c2.pay-to", "payTo is a valid address", `not a valid EVM address: "${payTo}"`, "critical", { payTo }));
@@ -217,6 +259,15 @@ export function checkChallenge(input: ChallengeInput): CheckResult[] {
   if (input.expectedPayTo === undefined) {
     results.push(
       skip("c2.pay-to-match", "payTo matches the configured receiver", "KITE_EXPECTED_PAY_TO is not set"),
+    );
+  } else if (payToConflict !== undefined) {
+    results.push(
+      fail(
+        "c2.pay-to-match",
+        "payTo matches the configured receiver",
+        `cannot confirm a receiver from an ambiguous quote: ${payToConflict}`,
+        "critical",
+      ),
     );
   } else if (payTo !== undefined && payTo.toLowerCase() === input.expectedPayTo.toLowerCase()) {
     results.push(pass("c2.pay-to-match", "payTo matches the configured receiver", payTo));

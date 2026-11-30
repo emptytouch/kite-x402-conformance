@@ -17,13 +17,14 @@ import {
 } from "../checks/c1-manifest.js";
 import {
   AMOUNT_ALIASES,
+  normaliseAddress,
   pickPaymentOption,
-  pickRaw,
-  pickString,
+  pickRawWithConflict,
   pickStringWithConflict,
   unsafeIntegerFields,
 } from "../checks/parse.js";
 import type { CheckResult } from "../checks/types.js";
+import { chainIdFromNetworkField } from "../networks.js";
 import { decodeHeaderValue, findHeader } from "../wire.js";
 
 export interface ManifestProbeOptions {
@@ -116,9 +117,21 @@ function observeResponse(
   if (unsafe.length > 0)
     throw new Error(`PAYMENT-REQUIRED at ${path} has unsafe numeric fields: ${unsafe.join(", ")}`);
 
-  const network = pickRaw(option, ["network", "chainId", "chain"]);
-  const payTo = pickString(option, ["payTo", "payToAddress", "recipient", "receiver"]);
-  const asset = pickString(option, ["asset", "token", "assetAddress"]);
+  const networkKeys = ["network", "chainId", "chain"] as const;
+  const payToKeys = ["payTo", "payToAddress", "recipient", "receiver"] as const;
+  const assetKeys = ["asset", "token", "assetAddress"] as const;
+  const networkComparable = (raw: unknown): string | undefined => {
+    const id = chainIdFromNetworkField(raw);
+    return id === undefined ? undefined : String(id);
+  };
+  // Read each alias set once. Re-reading a dynamic object in the conflict
+  // loop could produce a different answer from the value recorded below.
+  const networkRead = pickRawWithConflict(option, [...networkKeys], networkComparable);
+  const network = networkRead.value;
+  const payToRead = pickStringWithConflict(option, [...payToKeys], normaliseAddress);
+  const payTo = payToRead.value;
+  const assetRead = pickStringWithConflict(option, [...assetKeys], normaliseAddress);
+  const asset = assetRead.value;
   const amountRead = pickStringWithConflict(option, AMOUNT_ALIASES);
   const amount = amountRead.value;
 
@@ -129,15 +142,23 @@ function observeResponse(
     amount === undefined
   )
     throw new Error(`PAYMENT-REQUIRED at ${path} is missing a required payment field`);
-  // Conflicting amount aliases mean the probe cannot produce one trustworthy
-  // observed amount. This is a runner error (exit 3), never a conformance
-  // verdict: there is no single real amount to compare against the manifest.
-  if (amountRead.conflicting.length > 0)
-    throw new Error(
-      `PAYMENT-REQUIRED at ${path} has conflicting amount aliases: ${amountRead.conflicting
-        .map((key) => `${key}=${String(option[key])}`)
-        .join(", ")}`,
-    );
+  // Conflicting aliases on any safety-bearing field mean the probe cannot
+  // produce one trustworthy observation. This is a runner error (exit 3),
+  // never a conformance verdict: there is no single real value to compare.
+  const conflicts: string[] = [];
+  for (const [label, read] of [
+    ["network", networkRead],
+    ["payTo", payToRead],
+    ["asset", assetRead],
+    ["amount", amountRead],
+  ] as const) {
+    if (read.conflicting.length > 0)
+      conflicts.push(
+        `${label} aliases: ${read.conflicting.map((key) => `${key}=${String(option[key])}`).join(", ")}`,
+      );
+  }
+  if (conflicts.length > 0)
+    throw new Error(`PAYMENT-REQUIRED at ${path} has conflicting ${conflicts.join("; ")}`);
   const entry: ObservedEntry = {
     path,
     responseStatus: status,
