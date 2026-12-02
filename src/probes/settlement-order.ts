@@ -16,7 +16,12 @@
 
 import { checkSettlementOrder, type ProbeName, type ProbeObservation } from "../checks/c4-settlement-order.js";
 import type { CheckResult } from "../checks/types.js";
-import { startMockFacilitator, startMockUpstream, type CapturedRequest } from "../sandbox/mock-services.js";
+import {
+  isSettlePath,
+  startMockFacilitator,
+  startMockUpstream,
+  type CapturedRequest,
+} from "../sandbox/mock-services.js";
 import { isSandboxDefect, sandboxPaymentSignature, startSandboxSeller, type SandboxDefect } from "../sandbox/seller.js";
 
 export interface SandboxProbeOptions {
@@ -128,7 +133,7 @@ export async function runSandboxSettlementProbes(options: SandboxProbeOptions = 
       const facilitatorCalls = facilitator.drain();
       captures[plan.name] = { upstream: upstreamCalls, facilitator: facilitatorCalls };
 
-      const settleCalls = facilitatorCalls.filter((call) => call.path === "/settle");
+      const settleCalls = facilitatorCalls.filter((call) => isSettlePath(call.path));
       const settledCall = settleCalls[0];
       const settled = settledCall !== undefined && settledCall.status >= 200 && settledCall.status < 300;
       const upstreamCall = upstreamCalls[0];

@@ -69,6 +69,7 @@ const ID = {
   reuseFirstSettled: "c5.nonce-reuse.first-settled",
   reuseNoRebill: "c5.nonce-reuse.no-rebill",
   reuseRejected: "c5.nonce-reuse.rejected",
+  reuseNoForward: "c5.nonce-reuse.no-forward",
 } as const;
 
 const CHECK_ORDER: ReadonlyArray<{
@@ -89,6 +90,7 @@ const CHECK_ORDER: ReadonlyArray<{
   { id: ID.reuseFirstSettled, title: "nonce reuse: first authorization settled", level: "critical" },
   { id: ID.reuseNoRebill, title: "nonce reuse: re-signed submission is not settled", level: "critical" },
   { id: ID.reuseRejected, title: "nonce reuse: re-signed submission returns 402", level: "critical" },
+  { id: ID.reuseNoForward, title: "nonce reuse: re-signed submission is not forwarded upstream", level: "critical" },
 ];
 
 const TITLES = new Map(CHECK_ORDER.map((entry) => [entry.id, entry.title] as const));
@@ -272,7 +274,7 @@ function rejected(responseStatus: number): boolean {
 /**
  * Evaluate the three replay scenarios.
  *
- * Returns 13 results in a fixed order. A malformed scenario set yields one
+ * Returns 14 results in a fixed order. A malformed scenario set yields one
  * critical failure plus explicit skips; skipped assertions are never passes.
  */
 export function checkReplayIdempotency(input: ReplayIdempotencyInput): CheckResult[] {
@@ -481,6 +483,28 @@ export function checkReplayIdempotency(input: ReplayIdempotencyInput): CheckResu
           `re-signed authorization returned ${reuse.second.responseStatus}, expected 402 — re-signing bypassed the replay guard`,
           "critical",
           { responseStatus: reuse.second.responseStatus },
+        ),
+  );
+
+  // A service can return 402 for the re-signed authorization (so `rejected`
+  // stays green) yet still forward the request upstream, handing out paid
+  // content for free. nonceReplay has had this assertion from the start; without
+  // the same guard here a reused nonce that is refused but still forwarded is
+  // a full green verdict. Keep it live regardless of `rejected` / `no-rebill`.
+  results.push(
+    reuse.second.upstreamCalled
+      ? fail(
+          ID.reuseNoForward,
+          titleOf(ID.reuseNoForward),
+          `re-signed authorization reached the upstream (status ${String(reuse.second.upstreamStatus)}) — a consumed nonce still unlocks paid content`,
+          "critical",
+          { upstreamStatus: reuse.second.upstreamStatus },
+        )
+      : pass(
+          ID.reuseNoForward,
+          titleOf(ID.reuseNoForward),
+          "re-signed authorization was not forwarded upstream",
+          "critical",
         ),
   );
 

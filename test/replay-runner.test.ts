@@ -47,9 +47,9 @@ async function invokeCli(args: readonly string[]): Promise<{ code: number; stdou
 }
 
 describe("C5 replay runner", () => {
-  it("honest seller: three scenarios produce 13 passes from real HTTP traffic", async () => {
+  it("honest seller: three scenarios produce 14 passes from real HTTP traffic", async () => {
     const run = await runReplayProbes({ defect: "none" });
-    expect(run.results).toHaveLength(13);
+    expect(run.results).toHaveLength(14);
     expect(run.results.every((result) => result.status === "pass")).toBe(true);
     expect(run.observations.map((observation) => observation.scenario)).toEqual([
       "nonceReplay",
@@ -181,10 +181,31 @@ describe("C5 replay runner", () => {
 
   it("nonce-reuse-bypass: re-signing the same nonce defeats the replay guard", async () => {
     const run = await runReplayProbes({ defect: "nonce-reuse-bypass" });
-    expect(failedIds(run.results)).toEqual(["c5.nonce-reuse.no-rebill", "c5.nonce-reuse.rejected"]);
+    expect(failedIds(run.results)).toEqual([
+      "c5.nonce-reuse.no-rebill",
+      "c5.nonce-reuse.rejected",
+      // Re-signing bypasses the guard and reaches upstream too: the paid
+      // content is served, so no-forward fails alongside the charge.
+      "c5.nonce-reuse.no-forward",
+    ]);
     expect(statusOf(run.results, "c5.nonce-reuse.first-settled")).toBe("pass");
     expect(run.observations[2]?.second.settled).toBe(true);
     expect(run.observations[2]?.second.responseStatus).toBe(200);
+  }, TIMEOUT);
+
+  it("nonce-reuse-forward: refused + unsettled but forwarded still fails no-forward", async () => {
+    // The dangerous case the judgement layer alone could not previously reach:
+    // the service returns 402 and never settles, so no-rebill and rejected are
+    // both green, but the reused nonce still unlocks upstream content. Only the
+    // upstream log (not the seller's own response) reveals it.
+    const run = await runReplayProbes({ defect: "nonce-reuse-forward" });
+    expect(failedIds(run.results)).toEqual(["c5.nonce-reuse.no-forward"]);
+    const reuse = run.observations[2];
+    expect(reuse?.second.responseStatus).toBe(402);
+    expect(reuse?.second.settled).toBe(false);
+    expect(reuse?.second.upstreamCalled).toBe(true);
+    expect(statusOf(run.results, "c5.nonce-reuse.no-rebill")).toBe("pass");
+    expect(statusOf(run.results, "c5.nonce-reuse.rejected")).toBe("pass");
   }, TIMEOUT);
 
   it("bad-receipt: a settled retry with an unusable tx hash cannot be reconciled", async () => {
@@ -245,7 +266,7 @@ describe("C5 replay runner", () => {
   });
 
   it("every exported defect mode is reachable and handled", () => {
-    expect(C5_DEFECTS).toHaveLength(8);
+    expect(C5_DEFECTS).toHaveLength(9);
     for (const defect of C5_DEFECTS) expect(isC5Defect(defect)).toBe(true);
   });
 
@@ -264,7 +285,7 @@ describe("verify-replay CLI contract", () => {
     expect(result.code).toBe(3);
     expect(result.stderr).toContain("no positional arguments");
     expect(result.stdout).not.toContain("sandbox");
-    expect(result.stdout).not.toContain("13 passed");
+    expect(result.stdout).not.toContain("14 passed");
   }, TIMEOUT);
 
   it("reports a real defect through the documented exit code and JSON report", async () => {
@@ -291,11 +312,11 @@ describe("verify-replay CLI contract", () => {
     expect(result.stdout).toBe("");
   }, TIMEOUT);
 
-  it("honest sandbox exits 0 with all 13 assertions passing", async () => {
+  it("honest sandbox exits 0 with all 14 assertions passing", async () => {
     const result = await invokeCli(["verify-replay", "--json"]);
     expect(result.code).toBe(0);
     const report = JSON.parse(result.stdout) as { results: readonly CheckResult[] };
-    expect(report.results).toHaveLength(13);
+    expect(report.results).toHaveLength(14);
     expect(report.results.every((entry) => entry.status === "pass")).toBe(true);
   }, TIMEOUT);
 });

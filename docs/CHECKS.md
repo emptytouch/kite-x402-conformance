@@ -10,7 +10,7 @@
 | **C2** | **402 挑战结构** | **10** | **已实现** | W1 ✅ |
 | **C3** | **授权可构造（EIP-712 域 + EIP-3009 可恢复签名）** | **14** | **已实现** | W2 ✅ |
 | **C4** | **结算时序（无签名不转发、上游失败不结算、成功返收据）** | **12** | **已实现** | W2 ✅ |
-| **C5** | **重放与幂等（同签名 / 同键 / 换键绕过）** | **13** | **已实现** | **W3 ✅** |
+| **C5** | **重放与幂等（同签名 / 同键 / 换键绕过）** | **14** | **已实现** | **W3 ✅** |
 
 ## C1 · 清单一致性
 
@@ -61,7 +61,7 @@ interface ManifestConsistencyInput {
 | `c1.challenge-shape` | 每个实测端点返回 402 且带 `PAYMENT-REQUIRED` | critical | 对 200 响应做「挑战一致性」判定，结论无意义 |
 | `c1.no-undeclared` | 每个实测付费端点都在清单中声明 | critical | 端点加量未入清单，客户按清单集成会漏付/被拒 |
 | `c1.no-ghost` | 每个清单声明端点都有对应的 402 实测 | critical | 清单列了不存在的服务端点，客户按清单集成直接失败 |
-| `c1.network-match` | 同路径声明网络与实测网络 chainId 一致 | critical | 客户按 2368 付款、服务端按 2366 收，签名域错配 |
+| `c1.network-match` | 同路径声明网络与实测网络 chainId 一致；声明了却从未观测到的链也判失败 | critical | 客户按 2368 付款、服务端按 2366 收，签名域错配；或清单声明了服务从不提供的链，客户按清单签名必然被拒 |
 | `c1.pay-to-match` | 同路径声明收款地址与实测一致（大小写归一） | critical | 付款打到旧地址或第三方地址 |
 | `c1.asset-match` | 同路径声明资产地址与实测一致 | critical | 客户付错代币，卖家收不到款 |
 | `c1.amount-match` | 同路径声明金额与实测原子单位金额一致 | critical | 按清单报价付款被拒，或超付 |
@@ -69,7 +69,7 @@ interface ManifestConsistencyInput {
 
 比对规则：
 
-- 路径按原字符串精确匹配（runner 负责规范化 query / trailing slash）。`no-undeclared` / `no-ghost` 只做路径级覆盖判定；同一路径声明与观测网络不同时，只由 `c1.network-match` 报告，不重复算作「未声明」。
+- 路径按原字符串精确匹配（runner 负责规范化 query / trailing slash）。`no-undeclared` / `no-ghost` 只做路径级覆盖判定；同一路径声明与观测网络不同时，只由 `c1.network-match` 报告，不重复算作「未声明」。`c1.network-match` 同时做反向覆盖：清单在**双方都出现的 path** 上声明了某条链，但所有探针对该 path 都只返回别的链时判失败——否则同一 path 声明 2366 + 2368、服务只返回 2368 时，两条观测都匹配 2368 声明，虚假的 2366 声明从未被比对而 12/12 全绿。path 完全没被探测仍是 `c1.no-ghost` 的职责，不重复报错。
 - 网络统一经 `chainIdFromNetworkField` 转为 chainId 后比较，接受 `eip155:2368` / `2368` / 数字 `2368`；无法解析视为输入非法。
 - 地址按 `0x` + 40 hex 校验，比较时转小写；非规范地址视为输入非法，不做「看起来像」的猜测。
 - 金额是原子单位整数字符串，必须无前导零；`00100` 与 `100` 不视为同一声明，输入校验直接拒绝。JSON number 一律拒绝——`JSON.parse` 可能已经把大于 2^53 的金额悄悄改写。
@@ -298,7 +298,7 @@ interface ProbeObservation {
 观测生成规则是这条检查的可信基础：
 
 1. 每个探针开始前清空两个 mock 的调用日志；探针顺序执行，并等待 seller 返回后才读日志。因此一条日志只可能属于当前探针，不需要 seller 回传关联 id。
-2. `upstreamCalled` / `upstreamStatus` 只从 mock upstream 的请求日志取；`settled` / `settlementStatus` 只从 mock facilitator 的 `/settle` 日志取。
+2. `upstreamCalled` / `upstreamStatus` 只从 mock upstream 的请求日志取；`settled` / `settlementStatus` 只从 mock facilitator 的 `/settle` 日志取。判定用共享的 `isSettlePath()`：`/settle` 与 `/settle?...`（带 chain / trace / source 查询参数）都算真实结算，C4 与 C5 探针必须用同一谓词，否则带 query 的结算会被漏检。
 3. seller 响应头（包括 `PAYMENT-RESPONSE`）只作为 `responseHeaders` 传给收据校验，**从不参与** `upstreamCalled` / `settled` 的判定。
 
 第 3 条有一个专门的反证模式 `forged-claim`：seller 在完全没有调用 facilitator 的情况下，返回一个带合法 tx hash 的 `PAYMENT-RESPONSE`。此时 `c4.upstream-success.receipt` 会通过，但 `c4.upstream-success.settled` 必须失败。测试 `test/settlement-order-runner.test.ts` 对照 `none` 与 `forged-claim` 两次运行，锁住这条信任边界。
@@ -418,14 +418,15 @@ interface ReplayScenarioObservation {
 
 观测来源严格受限：`settled` 来自 facilitator 的 `/settle` 日志，`upstreamCalled` 来自 upstream 日志，`cacheHit` 来自 cache 的 `GET` 命中日志（且 key 必须是本次尝试的 key）。seller 响应里的 `x-c5-cache-claim: hit` 只作为证据保留在 `observations[].responseHeaders`，从不参与判定——`idem-no-cache` 模式专门验证这一点：响应声称命中，mock 日志里却连一次 `GET` 都没有。
 
-seller 注入 7 种缺陷（`none` 为良性）：
+seller 注入 8 种缺陷（`none` 为良性）：
 
 | 模式 | 被测缺陷 | 预期失败断言 |
 |---|---|---|
 | `nonce-rebill` | 同签名换新 key 后二次结算并转发 | no-rebill / rejected / no-forward |
 | `idem-no-cache` | 同 key 重试不查缓存、二次结算，并谎报缓存命中 | cached / no-rebill / no-forward |
 | `idem-cached-rebill` | 命中缓存但仍结算并转发 | cached / no-rebill / no-forward |
-| `nonce-reuse-bypass` | 同 nonce 换一份有效签名后二次结算 | no-rebill / rejected |
+| `nonce-reuse-bypass` | 同 nonce 换一份有效签名后二次结算 | no-rebill / rejected / no-forward |
+| `nonce-reuse-forward` | 同 nonce 重签后返回 402、不结算，却仍转发上游交付付费内容 | no-forward（no-rebill / rejected 保持绿） |
 | `bad-receipt` | 结算成功但 tx hash 格式非法 | same-result |
 | `forged-claim` | 零 `/settle` 却返回合法-looking 收据 | 三个 first-settled |
 | `first-not-settled` | 首次既不结算也不给收据 | 三个 first-settled + same-result |
@@ -438,7 +439,7 @@ seller 注入 7 种缺陷（`none` 为良性）：
 
 这套 runner 只测内置合成 seller：不发真实交易、不读链上 `authorizationState`、不接真实 facilitator。通过只说明「在 sandbox 观测下三场景没有二次扣款」，不是任何真实服务的合规证据。
 
-### 断言表（13 条）
+### 断言表（14 条）
 
 每条都以「重复提交时是否会亏钱」为存在理由。三个场景各有自己的 `first-settled` 前置：首次没结算成功时，该场景的「未二次结算」是空洞的——不能把「根本没扣过款」当成「成功阻止了重复扣款」。
 
@@ -457,6 +458,7 @@ seller 注入 7 种缺陷（`none` 为良性）：
 | `c5.nonce-reuse.first-settled` | 首次授权结算成功 | critical | 否则「未二次结算」没有意义，会出现全套绿灯却什么都没验证 |
 | `c5.nonce-reuse.no-rebill` | 重新签名的第二次未结算 | critical | nonce 是链上去重的最终依据，不能靠签名字节去重 |
 | `c5.nonce-reuse.rejected` | 重新签名的第二次返回 402 | critical | 重新签名不等于重新授权 |
+| `c5.nonce-reuse.no-forward` | 重新签名的第二次未触达上游 | critical | 返回 402、不结算仍可能把付费内容转发出去；与 `nonceReplay.no-forward` 对称，缺它则「拒绝但免费交付」全绿 |
 
 `same-result` 复用 C4 的收据读取规则：解码 `PAYMENT-RESPONSE`，按 `txHash` / `transactionHash` / `tx` / `hash` 别名读取，空串跳过、非空但格式错误即失败、只读自有属性。若首次没有收据，该断言失败而不是 skip——结算成功却不给收据本身就无法对账。
 

@@ -18,7 +18,7 @@ import {
 import {
   AMOUNT_ALIASES,
   normaliseAddress,
-  pickPaymentOption,
+  pickPaymentOptions,
   pickRawWithConflict,
   pickStringWithConflict,
   unsafeIntegerFields,
@@ -75,39 +75,18 @@ async function realFetch(url: string, timeoutMs: number): Promise<{
   return { status: response.status, headers: flattenHeaders(response.headers) };
 }
 
-/** Build the observed entry from a real response, never from the manifest. */
-function observeResponse(
+/**
+ * Convert one advertised `accepts` option into an observed entry.
+ *
+ * Each option is decoded independently: a conflict in one option is a runner
+ * error, never a silent fallback to another option. Reading aliases once keeps
+ * validation and the recorded value consistent for hostile getters.
+ */
+function optionToEntry(
+  option: Record<string, unknown>,
   path: string,
   status: number,
-  headers: Record<string, string>,
-): ObservedProbe {
-  const rawHeader = findHeader(headers, "payment-required");
-  // Well-formed placeholders keep c1.input usable so that c1.challenge-shape
-  // — not a blanket input failure — reports the unusable challenge.
-  const placeholder: ObservedEntry = {
-    path,
-    responseStatus: status,
-    hasPaymentRequired: false,
-    network: 1,
-    payTo: `0x${"0".repeat(40)}`,
-    asset: `0x${"0".repeat(40)}`,
-    amount: "0",
-  };
-
-  if (rawHeader === undefined) {
-    return { path, status, hasPaymentRequired: false, entry: placeholder };
-  }
-  const decoded = decodeHeaderValue(rawHeader);
-  if (!decoded.ok) throw new Error(`PAYMENT-REQUIRED cannot be decoded at ${path}: ${decoded.error}`);
-  const record = decoded.value as Record<string, unknown>;
-  if (typeof record !== "object" || record === null || Array.isArray(record))
-    throw new Error(`PAYMENT-REQUIRED at ${path} is not a JSON object`);
-  const option = pickPaymentOption(record);
-  if (option === undefined)
-    throw new Error(`PAYMENT-REQUIRED at ${path} has no payment option`);
-
-  // Read the same fields, in the same order, as C2. A top-level network that
-  // disagrees with the option must not mask the chain the client signs for.
+): ObservedEntry {
   // A number above 2^53 was already rounded by JSON.parse; check this before
   // the presence check so the diagnostic names the real problem rather than
   // claiming the field is missing.
@@ -159,7 +138,7 @@ function observeResponse(
   }
   if (conflicts.length > 0)
     throw new Error(`PAYMENT-REQUIRED at ${path} has conflicting ${conflicts.join("; ")}`);
-  const entry: ObservedEntry = {
+  return {
     path,
     responseStatus: status,
     hasPaymentRequired: true,
@@ -168,7 +147,52 @@ function observeResponse(
     asset,
     amount,
   };
-  return { path, status, hasPaymentRequired: true, entry };
+}
+
+/**
+ * Build observed entries from a real response, never from the manifest.
+ *
+ * Every advertised `accepts` option becomes an observation. Sampling only the
+ * first option would make a legitimate multi-chain service look like it never
+ * offered its other chains, which the c1.network-match reverse check would then
+ * flag as phantom declarations. A non-challenge (no header / non-402) yields a
+ * single well-formed placeholder so c1.challenge-shape — not a blanket input
+ * failure — reports the unusable response.
+ */
+function observeResponse(
+  path: string,
+  status: number,
+  headers: Record<string, string>,
+): ObservedProbe[] {
+  const rawHeader = findHeader(headers, "payment-required");
+  const placeholder: ObservedEntry = {
+    path,
+    responseStatus: status,
+    hasPaymentRequired: false,
+    network: 1,
+    payTo: `0x${"0".repeat(40)}`,
+    asset: `0x${"0".repeat(40)}`,
+    amount: "0",
+  };
+
+  if (rawHeader === undefined) {
+    return [{ path, status, hasPaymentRequired: false, entry: placeholder }];
+  }
+  const decoded = decodeHeaderValue(rawHeader);
+  if (!decoded.ok) throw new Error(`PAYMENT-REQUIRED cannot be decoded at ${path}: ${decoded.error}`);
+  const record = decoded.value as Record<string, unknown>;
+  if (typeof record !== "object" || record === null || Array.isArray(record))
+    throw new Error(`PAYMENT-REQUIRED at ${path} is not a JSON object`);
+  const options = pickPaymentOptions(record);
+  if (options.length === 0)
+    throw new Error(`PAYMENT-REQUIRED at ${path} has no payment option`);
+
+  return options.map((option) => ({
+    path,
+    status,
+    hasPaymentRequired: true,
+    entry: optionToEntry(option, path, status),
+  }));
 }
 
 export function isManifestSource(value: unknown): value is ManifestSource {
@@ -224,7 +248,7 @@ export async function runManifestProbes(
     }
     if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599)
       throw new TypeError(`invalid HTTP status probing ${entry.path}: ${String(response.status)}`);
-    probes.push(observeResponse(entry.path, response.status, response.headers));
+    probes.push(...observeResponse(entry.path, response.status, response.headers));
   }
 
   const input: ManifestConsistencyInput = {

@@ -24,10 +24,10 @@ $ node dist/cli.js verify --defect forged-claim
 11 passed, 1 failed, 0 skipped        # exit=1；失败项 c4.upstream-success.settled
 
 $ node dist/cli.js verify-replay
-13 passed, 0 failed, 0 skipped        # exit=0
+14 passed, 0 failed, 0 skipped        # exit=0
 
 $ node dist/cli.js verify-replay --defect idem-cached-rebill
-10 passed, 3 failed, 0 skipped        # exit=1；失败项 c5.idempotency.cached / no-rebill / no-forward
+11 passed, 3 failed, 0 skipped        # exit=1；失败项 c5.idempotency.cached / no-rebill / no-forward
 ```
 
 `verify --defect forged-claim` 是**负对照**：合成卖家返回了一个带合法 tx hash 的 `PAYMENT-RESPONSE`，但 mock facilitator 没有收到任何 `/settle` 调用。`c4.upstream-success.receipt` 因此通过，而 `c4.upstream-success.settled` 失败——这证明判定用的是 mock 日志，不是卖家自报头。七种模式（含 `none`）的失败断言对照表见 `docs/CHECKS.md`。

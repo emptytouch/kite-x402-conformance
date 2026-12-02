@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CheckResult } from "../src/checks/types.js";
 import { runSandboxSettlementProbes } from "../src/probes/settlement-order.js";
-import { SANDBOX_TX_HASH } from "../src/sandbox/mock-services.js";
+import { isSettlePath, SANDBOX_TX_HASH } from "../src/sandbox/mock-services.js";
 import { SANDBOX_DEFECTS, isSandboxDefect, type SandboxDefect } from "../src/sandbox/seller.js";
 import { decodeHeaderValue } from "../src/wire.js";
 
@@ -56,7 +56,7 @@ describe("C4 sandbox runner", () => {
     expect(success).toMatchObject({ responseStatus: 200, upstreamCalled: true, upstreamStatus: 200, settled: true, settlementStatus: 200 });
     expect(run.captures.upstreamError.upstream.map((call) => call.path)).toEqual(["/v1/error"]);
     expect(run.captures.upstreamSuccess.upstream.map((call) => call.path)).toEqual(["/v1/echo"]);
-    expect(run.captures.upstreamSuccess.facilitator.filter((call) => call.path === "/settle")).toHaveLength(1);
+    expect(run.captures.upstreamSuccess.facilitator.filter((call) => isSettlePath(call.path))).toHaveLength(1);
   }, TIMEOUT);
 
   it("free-access: unsigned request is forwarded and charged", async () => {
@@ -77,14 +77,25 @@ describe("C4 sandbox runner", () => {
       "c4.invalid-signature.no-forward",
       "c4.invalid-signature.no-settle",
     ]);
-    expect(run.captures.invalidSignature.facilitator.some((call) => call.path === "/settle")).toBe(true);
+    expect(run.captures.invalidSignature.facilitator.some((call) => isSettlePath(call.path))).toBe(true);
   }, TIMEOUT);
 
   it("charge-on-error: payer is charged when upstream returned 503", async () => {
     const run = await runSandboxSettlementProbes({ defect: "charge-on-error" });
     expect(failedIds(run.results)).toEqual(["c4.upstream-error.no-settle"]);
     expect(statusOf(run.results, "c4.upstream-error.forwarded")).toBe("pass");
-    expect(run.captures.upstreamError.facilitator.some((call) => call.path === "/settle")).toBe(true);
+    expect(run.captures.upstreamError.facilitator.some((call) => isSettlePath(call.path))).toBe(true);
+  }, TIMEOUT);
+
+  it("a query-suffixed settle call is still a real settlement", async () => {
+    const run = await runSandboxSettlementProbes({ defect: "charge-on-error" });
+    expect(
+      run.captures.upstreamError.facilitator
+        .filter((call) => isSettlePath(call.path))
+        .map((call) => call.path),
+    ).toEqual(["/settle?source=charge-on-error"]);
+    expect(run.observations[2]?.settled).toBe(true);
+    expect(statusOf(run.results, "c4.upstream-error.no-settle")).toBe("fail");
   }, TIMEOUT);
 
   it("skip-settlement: successful upstream content is delivered without charging", async () => {
@@ -94,7 +105,7 @@ describe("C4 sandbox runner", () => {
       "c4.upstream-success.receipt",
     ]);
     expect(run.observations[3]?.responseStatus).toBe(200);
-    expect(run.captures.upstreamSuccess.facilitator.some((call) => call.path === "/settle")).toBe(false);
+    expect(run.captures.upstreamSuccess.facilitator.some((call) => isSettlePath(call.path))).toBe(false);
   }, TIMEOUT);
 
   it("bad-receipt: settlement happened but the receipt hash is unusable", async () => {
@@ -117,7 +128,7 @@ describe("C4 sandbox runner", () => {
       SANDBOX_TX_HASH,
     );
     // Only the mock log distinguishes them — this is the trust boundary C4 relies on.
-    expect(forged.captures.upstreamSuccess.facilitator.filter((call) => call.path === "/settle")).toHaveLength(0);
+    expect(forged.captures.upstreamSuccess.facilitator.filter((call) => isSettlePath(call.path))).toHaveLength(0);
     expect(statusOf(forged.results, "c4.upstream-success.receipt")).toBe("pass");
     expect(statusOf(forged.results, "c4.upstream-success.settled")).toBe("fail");
     expect(statusOf(honest.results, "c4.upstream-success.settled")).toBe("pass");
@@ -134,7 +145,7 @@ describe("C4 sandbox runner", () => {
     const run = await runSandboxSettlementProbes({ defect: "none" });
     const allUpstreamCalls = Object.values(run.captures).flatMap((capture) => capture.upstream);
     const allSettleCalls = Object.values(run.captures).flatMap((capture) =>
-      capture.facilitator.filter((call) => call.path === "/settle"),
+      capture.facilitator.filter((call) => isSettlePath(call.path)),
     );
     expect(allUpstreamCalls).toHaveLength(2);
     expect(allSettleCalls).toHaveLength(1);

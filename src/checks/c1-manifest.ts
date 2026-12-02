@@ -248,6 +248,38 @@ function keyOf(entry: ManifestEntry | ObservedEntry): string {
   return `${String(chainIdFromNetworkField(entry.network))}`;
 }
 
+/**
+ * Chains declared for a path but never observed on that path.
+ *
+ * `compareValues` is observed-driven: it walks observed entries and finds a
+ * matching declaration. That is enough for payTo / asset / amount, where only
+ * the chains the service actually advertised matter. For the network assertion
+ * it leaves a fail-open: a manifest that declares the same path on two chains
+ * (e.g. 2366 and 2368) while probes only ever returned a 2368 challenge produces
+ * two 2368 observations, both match the 2368 declaration, and the phantom 2366
+ * declaration is never compared — 12/12 green, exit 0. A client following that
+ * manifest would sign an EIP-712 domain for a chain the service never offered.
+ *
+ * This reverse check runs only for the network assertion and only for paths
+ * present on both sides. A path declared but never probed at all remains a
+ * `c1.no-ghost` finding, so one defect still produces one red line.
+ */
+function unobservedDeclaredChains(declared: Indexed, observed: Indexed): string[] {
+  const mismatches: string[] = [];
+  for (const [path, declaredList] of declared.byPath) {
+    const observedList = observed.byPath.get(path);
+    if (observedList === undefined) continue; // path-level ghost: no-ghost owns it
+    const observedChains = new Set(observedList.map(keyOf));
+    const phantom = [...new Set(declaredList.map(keyOf))].filter((chain) => !observedChains.has(chain));
+    if (phantom.length > 0) {
+      mismatches.push(
+        `${path}: declared chain/chains ${phantom.join(", ")} never observed (observed: ${[...observedChains].join(", ")})`,
+      );
+    }
+  }
+  return mismatches;
+}
+
 function describe(entry: ManifestEntry | ObservedEntry, reader: FieldReader): string {
   return String(reader(entry));
 }
@@ -498,14 +530,19 @@ export function checkManifestConsistency(input: ManifestConsistencyInput): Check
 
   for (const { id, reader } of READERS) {
     const { mismatches, compared } = compareValues(declared, observed, reader, id);
+    // network needs a reverse coverage check in addition to the observed-driven
+    // comparison: a declared chain that no probe ever returned is drift, even
+    // when every observed chain found a matching declaration. See the helper.
+    const allMismatches =
+      id === ID.network ? [...mismatches, ...unobservedDeclaredChains(declared, observed)] : mismatches;
     results.push(
-      mismatches.length === 0
+      allMismatches.length === 0
         ? pass(id, titleOf(id), `${compared} comparable endpoint(s) agree`, "critical", {
             compared,
           })
-        : fail(id, titleOf(id), mismatches.join("; "), "critical", {
+        : fail(id, titleOf(id), allMismatches.join("; "), "critical", {
             compared,
-            mismatches,
+            mismatches: allMismatches,
           }),
     );
   }

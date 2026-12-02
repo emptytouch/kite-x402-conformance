@@ -84,10 +84,10 @@ function skips(results: CheckResult[]): string[] {
 }
 
 describe("C5 replay and idempotency — positive case", () => {
-  test("all three scenarios conform: 13 pass, zero fail or skip", () => {
+  test("all three scenarios conform: 14 pass, zero fail or skip", () => {
     const results = run();
-    expect(results).toHaveLength(13);
-    expect(new Set(results.map((result) => result.id)).size).toBe(13);
+    expect(results).toHaveLength(14);
+    expect(new Set(results.map((result) => result.id)).size).toBe(14);
     expect(results.every((result) => result.status === "pass")).toBe(true);
     expect(failures(results)).toEqual([]);
     expect(skips(results)).toEqual([]);
@@ -195,7 +195,7 @@ describe("C5 — idempotency key retry", () => {
       idempotencyKey: { second: { upstreamCalled: true, upstreamStatus: 200 } },
     });
     expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-    expect(skips(results)).toHaveLength(12);
+    expect(skips(results)).toHaveLength(13);
   });
 });
 
@@ -232,6 +232,26 @@ describe("C5 — nonce reuse with a re-signed authorization", () => {
     });
     expect(byId(results).get("c5.nonce-reuse.rejected")?.status).toBe("fail");
   });
+
+  test("re-signed authorization forwarded upstream fails no-forward", () => {
+    // Fail-open: a service correctly returns 402 and does not settle a reused
+    // nonce, but still forwards the request upstream. Paid content is delivered
+    // for free. nonceReplay has a no-forward assertion; nonceReuse must too.
+    const results = run({
+      nonceReuse: { second: { upstreamCalled: true, upstreamStatus: 200 } },
+    });
+    expect(byId(results).get("c5.nonce-reuse.no-forward")?.status).toBe("fail");
+  });
+
+  test("no-forward stays live even though the reused nonce was rejected", () => {
+    // responseStatus 402 keeps `rejected` green; no-forward must still fail.
+    const results = run({
+      nonceReuse: { second: { responseStatus: 402, upstreamCalled: true, upstreamStatus: 200 } },
+    });
+    const map = byId(results);
+    expect(map.get("c5.nonce-reuse.rejected")?.status).toBe("pass");
+    expect(map.get("c5.nonce-reuse.no-forward")?.status).toBe("fail");
+  });
 });
 
 describe("C5 — input validation and skip semantics", () => {
@@ -240,7 +260,7 @@ describe("C5 — input validation and skip semantics", () => {
       scenarios: [nonceReplayScenario(), idempotencyScenario()],
     });
     expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-    expect(skips(results)).toHaveLength(12);
+    expect(skips(results)).toHaveLength(13);
     expect(failures(results)).toEqual(["c5.scenarios"]);
   });
 
@@ -249,13 +269,13 @@ describe("C5 — input validation and skip semantics", () => {
       scenarios: [nonceReplayScenario(), nonceReplayScenario(), idempotencyScenario(), nonceReuseScenario()],
     });
     expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-    expect(skips(results)).toHaveLength(12);
+    expect(skips(results)).toHaveLength(13);
   });
 
   test("non-array scenarios fail cleanly", () => {
     const results = checkReplayIdempotency({ scenarios: undefined as never });
     expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-    expect(skips(results)).toHaveLength(12);
+    expect(skips(results)).toHaveLength(13);
   });
 
   test("settled true with non-2xx status is an invalid observation", () => {
@@ -284,7 +304,7 @@ describe("C5 — input validation and skip semantics", () => {
       idempotencyKey: { second: { cacheHit: true, settled: true, settlementStatus: 200 } },
     });
     expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-    expect(skips(results)).toHaveLength(12);
+    expect(skips(results)).toHaveLength(13);
   });
 
   test("non-string responseBodyHash fails validation rather than throwing", () => {
@@ -372,7 +392,7 @@ describe("C5 — input validation and skip semantics", () => {
       ],
     });
     expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-    expect(skips(results)).toHaveLength(12);
+    expect(skips(results)).toHaveLength(13);
   });
 
   test("observations survive a JSON round-trip that drops undefined status keys", () => {
@@ -386,7 +406,7 @@ describe("C5 — input validation and skip semantics", () => {
     const results = checkReplayIdempotency({ scenarios: roundTripped });
     expect(failures(results)).toEqual([]);
     expect(skips(results)).toEqual([]);
-    expect(results).toHaveLength(13);
+    expect(results).toHaveLength(14);
   });
 
   test("inherited non-undefined status cannot supply a settlement result", () => {
@@ -422,7 +442,7 @@ describe("C5 — input validation and skip semantics", () => {
       // The attempt has no own settlementStatus; a polluted prototype's 200
       // must not turn "not settled" into a legitimate 2xx settlement status.
       expect(byId(results).get("c5.scenarios")?.status).toBe("fail");
-      expect(skips(results)).toHaveLength(12);
+      expect(skips(results)).toHaveLength(13);
     } finally {
       if (previous === undefined) delete (Object.prototype as Record<string, unknown>)["settlementStatus"];
       else Object.defineProperty(Object.prototype, "settlementStatus", previous);

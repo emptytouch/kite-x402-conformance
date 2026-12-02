@@ -2,7 +2,7 @@
 
 对 Kite 链上的 x402 收费 API 做**黑盒一致性检查**的命令行工具。输入一个 URL，输出「这个服务是否按 x402 v2 的约定收费」。
 
-当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 条断言 + 清单解析 + 真实 HTTP 402 探针）、**C2：402 挑战结构**（10 条断言）、**C3：授权可构造**（14 条断言）、**C4：结算时序**（12 条断言 + sandbox 探针执行层）与 **C5：重放与幂等**（13 条断言 + sandbox 探针执行层），共 282 个自动化测试与 CI。C4 / C5 用独立 mock 日志产生观测、可端到端跑通，但只测内置合成卖家。C1 的 `verify-manifest` 从独立清单出发对真实端点发 HTTP 探针，比对清单声明与实际 402 挑战；它不发付款、不结算、不读链上状态。全项目无 live 证据。
+当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 条断言 + 清单解析 + 真实 HTTP 402 探针）、**C2：402 挑战结构**（10 条断言）、**C3：授权可构造**（14 条断言）、**C4：结算时序**（12 条断言 + sandbox 探针执行层）与 **C5：重放与幂等**（14 条断言 + sandbox 探针执行层），共 290 个自动化测试与 CI。C4 / C5 用独立 mock 日志产生观测、可端到端跑通，但只测内置合成卖家。C1 的 `verify-manifest` 从独立清单出发对真实端点发 HTTP 探针，比对清单声明与实际 402 挑战；它不发付款、不结算、不读链上状态。全项目无 live 证据。
 
 ```
 $ x402conf check http://localhost:8080/v1/echo
@@ -75,7 +75,7 @@ C1 / C4 / C5 的判定逻辑都作为库函数提供（`checkManifestConsistency
 | **C2** | **402 挑战结构（10 条断言）** | **已实现** |
 | **C3** | **授权可构造（EIP-712 域 + EIP-3009 签名可恢复，14 条断言）** | **已实现** |
 | C4 | 结算时序（无签名不转发、失败不结算、成功返收据） | 判定层 + sandbox 探针执行层已实现（`x402conf verify`，12 断言）；仅测内置合成卖家，无 live |
-| C5 | 重放与幂等（同签名 / 同键 / 换键绕过均不二次扣款） | 判定层 + sandbox 探针执行层已实现（`x402conf verify-replay`，13 断言）；仅测内置合成卖家，无 live |
+| C5 | 重放与幂等（同签名 / 同键 / 换键绕过均不二次扣款） | 判定层 + sandbox 探针执行层已实现（`x402conf verify-replay`，14 断言）；仅测内置合成卖家，无 live |
 
 命令行能力：
 
@@ -225,10 +225,10 @@ node dist/cli.js verify --defect forged-claim --json
 
 ```bash
 node dist/cli.js verify-replay --json
-# 13 passed, 0 failed, 0 skipped，exit=0
+# 14 passed, 0 failed, 0 skipped，exit=0
 
 node dist/cli.js verify-replay --defect idem-cached-rebill --json
-# 10 passed, 3 failed, 0 skipped，exit=1
+# 11 passed, 3 failed, 0 skipped，exit=1
 # FAIL c5.idempotency.cached / no-rebill / no-forward
 # sandbox.contradictions 记录「缓存命中但仍结算+转发」的原始冲突
 ```

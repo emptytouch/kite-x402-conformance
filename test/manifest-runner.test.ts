@@ -168,6 +168,59 @@ describe("runManifestProbes", () => {
     expect(run.probes[0]?.hasPaymentRequired).toBe(true);
   });
 
+  it("fails a phantom second-chain declaration even when every probe returned the first chain", async () => {
+    // End-to-end fail-open guard: the manifest claims /v1/echo on both 2366 and
+    // 2368, but the service only ever answers 2368. Both probes therefore yield
+    // 2368 observations; the runner must not report a clean 12/12 verdict while
+    // the 2366 declaration was never actually verified.
+    const run = await runManifestProbes({
+      entries: [
+        { path: "/v1/echo", network: "eip155:2368", payTo: PAY_TO, asset: ASSET, amount: "1000" },
+        { path: "/v1/echo", network: "eip155:2366", payTo: PAY_TO, asset: ASSET, amount: "1000" },
+      ],
+      baseUrl: "https://seller.example",
+      source: "static-file",
+      fetcher: fakeFetcher({ "/v1/echo": goodResponse() }),
+    });
+    const network = run.results.find((result) => result.id === "c1.network-match");
+    expect(network?.status).toBe("fail");
+    expect(network?.detail).toContain("2366");
+    expect(run.results.find((result) => result.id === "c1.no-ghost")?.status).toBe("pass");
+  });
+
+  it("observes every advertised option so a genuinely multi-chain service is not a phantom-chain fail", async () => {
+    // The 402 challenge advertises BOTH 2368 and 2366 in `accepts`, and the
+    // manifest declares both. A runner that samples only the first option would
+    // record just 2368 and the network-match reverse check would flag 2366 as a
+    // phantom chain — a false critical failure on a legitimate multi-chain
+    // seller. All advertised options must become observations.
+    const run = await runManifestProbes({
+      entries: [
+        { path: "/v1/pay", network: "eip155:2368", payTo: PAY_TO, asset: ASSET, amount: "1000" },
+        { path: "/v1/pay", network: "eip155:2366", payTo: PAY_TO, asset: ASSET, amount: "1000" },
+      ],
+      baseUrl: "https://seller.example",
+      source: "static-file",
+      fetcher: fakeFetcher({
+        "/v1/pay": {
+          status: 402,
+          headers: {
+            "payment-required": encodeHeaderValue({
+              x402Version: 2,
+              accepts: [
+                { scheme: "exact", network: "eip155:2368", payTo: PAY_TO, asset: ASSET, amount: "1000" },
+                { scheme: "exact", network: "eip155:2366", payTo: PAY_TO, asset: ASSET, amount: "1000" },
+              ],
+            }),
+          },
+        },
+      }),
+    });
+    expect(run.results.find((result) => result.id === "c1.network-match")?.status).toBe("pass");
+    expect(run.results.every((result) => result.status === "pass")).toBe(true);
+    expect(new Set(run.probes.map((probe) => probe.entry.network)).size).toBe(2);
+  });
+
   it("reports a value mismatch from the real response, not from the manifest", async () => {
     const run = await runManifestProbes({
       entries: [...entries],

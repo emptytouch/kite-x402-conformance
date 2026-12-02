@@ -30,6 +30,7 @@ export const C5_DEFECTS = [
   "idem-no-cache",
   "idem-cached-rebill",
   "nonce-reuse-bypass",
+  "nonce-reuse-forward",
   "bad-receipt",
   "forged-claim",
   "first-not-settled",
@@ -301,6 +302,17 @@ export async function startReplaySeller(options: {
       shouldReject = false;
     }
     if (shouldReject) {
+      // Forward-only defect: the guard correctly refuses to settle and returns
+      // 402, but the request still reaches upstream, handing out paid content
+      // for free. A checker that only looks at status/settlement goes green;
+      // c5.nonce-reuse.no-forward must catch it from the upstream log.
+      if (scene === "nonceReuse" && defect === "nonce-reuse-forward") {
+        const forwarded = await fetch(`${options.upstreamUrl}/v1/echo`, {
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: "manual",
+        });
+        await forwarded.arrayBuffer();
+      }
       reject();
       return;
     }

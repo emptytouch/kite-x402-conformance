@@ -51,16 +51,16 @@ $ npm run check
  ✓ test/eip712.test.ts (16 tests)
  ✓ test/c2-challenge.test.ts (28 tests)
  ✓ test/c4-settlement-order.test.ts (25 tests)
- ✓ test/c1-manifest.test.ts (29 tests)
- ✓ test/c5-replay-idempotency.test.ts (32 tests)
+ ✓ test/c1-manifest.test.ts (31 tests)
+ ✓ test/c5-replay-idempotency.test.ts (34 tests)
  ✓ test/c3-authorization.test.ts (54 tests)
- ✓ test/manifest-runner.test.ts (36 tests)
- ✓ test/settlement-order-runner.test.ts (18 tests)
- ✓ test/replay-runner.test.ts (20 tests)
+ ✓ test/manifest-runner.test.ts (38 tests)
+ ✓ test/settlement-order-runner.test.ts (19 tests)
+ ✓ test/replay-runner.test.ts (21 tests)
  ✓ test/cli-usage-exit.test.ts (7 tests)
 
  Test Files  12 passed (12)
-      Tests  282 passed (282)
+      Tests  290 passed (290)
 
 > tsc -p tsconfig.build.json
 exit=0
@@ -104,10 +104,10 @@ node dist/cli.js verify --defect forged-claim
 # 负对照：卖家自报合法收据，但 mock facilitator 没有 /settle 调用
 
 node dist/cli.js verify-replay
-# 13 passed, 0 failed, 0 skipped，exit=0（三场景各两次尝试，真实经过 HTTP）
+# 14 passed, 0 failed, 0 skipped，exit=0（三场景各两次尝试，真实经过 HTTP）
 
 node dist/cli.js verify-replay --defect idem-cached-rebill
-# 10 passed, 3 failed, 0 skipped，exit=1；c5.idempotency.cached / no-rebill / no-forward 失败
+# 11 passed, 3 failed, 0 skipped，exit=1；c5.idempotency.cached / no-rebill / no-forward 失败
 # 负对照：自报缓存命中却仍结算并转发，sandbox.contradictions 保留原始冲突
 
 # C1：本地清单 vs 真实 HTTP 402 挑战（合成卖家 :8080，清单格式见 docs/CLI.md）
@@ -157,10 +157,10 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 | 增量 | 源码 | 断言 | 测试 | commit 状态 | 测试基线 |
 |---|---|---|---|---|---|
 | C4 结算时序 | `src/checks/c4-settlement-order.ts` | 12 | 24 | 已 commit `fcfce4d` | 100 → 124 |
-| C5 重放与幂等 | `src/checks/c5-replay-idempotency.ts` | 13 | 31 | 已 commit `6f37c24` | 124 → 155 |
+| C5 重放与幂等 | `src/checks/c5-replay-idempotency.ts` | 14 | 34 | 已 commit `6f37c24`（+ 复审 2 例） | 124 → 155 → 157 |
 | C1 清单一致性 | `src/checks/c1-manifest.ts` | 12 | 29 | 已 commit `12be087` | 155 → 184 |
 | C4 sandbox 探针执行层 + `verify` | `src/probes/settlement-order.ts`、`src/sandbox/` | 12（复用判定层） | 18 | 已 commit `1a61cfc` | 184 → 202 |
-| C5 sandbox 探针执行层 + `verify-replay` | `src/probes/replay.ts`、`src/sandbox/replay-seller.ts`、`src/sandbox/mock-services.ts` | 13（复用判定层） | 20 | 本次新增（Unreleased） | 202 → 222 |
+| C5 sandbox 探针执行层 + `verify-replay` | `src/probes/replay.ts`、`src/sandbox/replay-seller.ts`、`src/sandbox/mock-services.ts` | 14（复用判定层） | 21 | 本次新增（Unreleased） | 202 → 222 → 223 |
 | C1 清单解析 + HTTP 探针 runner + `verify-manifest` | `src/manifest.ts`、`src/probes/manifest.ts` | 12（复用判定层） | 31 | 本次新增（Unreleased） | 222 → 258（含下方 8 条安全加固） |
 | 金额别名冲突 / 输入快照 / 来源独立性加固 | `src/checks/parse.ts`、`c2-challenge.ts`、`c3-authorization.ts`、`c4-settlement-order.ts`、`c5-replay-idempotency.ts`、`src/cli.ts` | — | 8 | 本次新增（Unreleased） | 统一 `AMOUNT_ALIASES`；C4/C5 一次性快照 + 自有属性；loopback 归一化 |
 

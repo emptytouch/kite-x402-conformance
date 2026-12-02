@@ -35,6 +35,19 @@ export interface CapturedRequest {
   readonly status: number;
 }
 
+/**
+ * Whether a captured facilitator request is a settlement call.
+ *
+ * `CapturedRequest.path` is the raw request URL, so a settle call that carries
+ * a query string (chain, trace or source parameters) is recorded as
+ * `/settle?...`. Comparing with `path === "/settle"` misses that real call: a
+ * seller could charge on an unauthorised probe and still pass C4. Both runners
+ * must use this one predicate so a future change cannot make them disagree.
+ */
+export function isSettlePath(path: string): boolean {
+  return path === "/settle" || path.startsWith("/settle?");
+}
+
 /** One idempotency-cache lookup, recorded by an independent cache service. */
 export interface CacheRequest {
   readonly method: "get" | "put";

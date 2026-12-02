@@ -20,7 +20,7 @@ kite-x402-conformance/
 │  │  ├─ c2-challenge.ts      # C2：402 挑战结构（10 条断言）
 │  │  ├─ c3-authorization.ts  # C3：授权可构造（14 条断言）
 │  │  ├─ c4-settlement-order.ts # C4：结算时序（12 条断言，输入为注入的四探针观测）
-│  │  └─ c5-replay-idempotency.ts # C5：重放幂等（13 条断言，纯函数）
+│  │  └─ c5-replay-idempotency.ts # C5：重放幂等（14 条断言，纯函数）
 │  ├─ probes/
 │  │  ├─ settlement-order.ts  # C4 runner：编排四探针，从 mock 日志生成可信观测
 │  │  └─ replay.ts            # C5 runner：三场景×两次尝试，从三组 mock 日志生成观测
@@ -61,7 +61,7 @@ kite-x402-conformance/
 | `checks/c2-challenge.ts` | C2 的 10 条断言，纯函数，输入为状态码 + headers | 网络 IO、报告输出 |
 | `checks/c3-authorization.ts` | C3 的 14 条断言，输入为两个头值 + 评估时刻；签名恢复是 CPU 计算，不联网 | 网络 IO、报告输出、链上状态 |
 | `checks/c4-settlement-order.ts` | C4 的 12 条时序断言，输入为四个探针的可信观测；收据解码是纯计算 | 网络 IO、报告输出、探针采集（属 runner） |
-| `checks/c5-replay-idempotency.ts` | C5 的 13 条重放断言，输入为三场景两次尝试的观测 | 网络 IO、报告输出、探针采集 |
+| `checks/c5-replay-idempotency.ts` | C5 的 14 条重放断言，输入为三场景两次尝试的观测 | 网络 IO、报告输出、探针采集 |
 | `checks/c1-manifest.ts` | C1 的 12 条清单一致性断言，纯函数 | 解析 YAML、发请求、判断清单来源真伪 |
 | `probes/settlement-order.ts` | C4 runner：启动 sandbox、顺序发四个探针、从 mock 日志生成观测 | 判定断言（交给 checks）、报告输出 |
 | `probes/replay.ts` | C5 runner：三场景各两次尝试，从三组 mock 日志生成观测；规范化矛盾并保留原始证据 | 判定断言、报告输出 |
@@ -174,7 +174,7 @@ x402conf verify-replay
    ├─ src/sandbox/replay-seller.ts  被测对象（有状态，按场景隔离重放记录）
    └─ 独立 mock upstream / facilitator / cache
           ↓
-   ReplayScenarioObservation[]  ─→  checkReplayIdempotency()  ─→ 13 条 CheckResult
+   ReplayScenarioObservation[]  ─→  checkReplayIdempotency()  ─→ 14 条 CheckResult
    （观测只取自 mock 日志）           （纯函数、不发请求、不读环境）
 ```
 
@@ -211,7 +211,7 @@ npm run check                                        # typecheck + test + build
 npm run example                                      # 起合成卖家，配合 dev 使用
 npm run verify:sandbox                               # 跑 C4 四探针（12 条断言）
 npm run verify:sandbox -- --defect forged-claim      # 反证：自报收据不等于真实结算
-npm run verify:replay                                # 跑 C5 三场景（13 条断言）
+npm run verify:replay                                # 跑 C5 三场景（14 条断言）
 npm run verify:replay -- --defect idem-cached-rebill  # 反证：自报缓存命中却仍二次扣款
 ```
 

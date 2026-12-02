@@ -30,6 +30,7 @@ import {
 } from "../checks/c5-replay-idempotency.js";
 import type { CheckResult } from "../checks/types.js";
 import {
+  isSettlePath,
   SANDBOX_RESIGNED_SIGNATURE,
   SANDBOX_VALID_SIGNATURE,
   startMockCache,
@@ -162,9 +163,7 @@ function buildAttempt(
   const status = response.status;
   if (!isStatus(status)) throw new Error(`probe ${scenario}/${phase} returned an out-of-range HTTP status: ${status}`);
 
-  const settleCall = capture.facilitator.find(
-    (call) => call.path === "/settle" || call.path.startsWith("/settle?"),
-  );
+  const settleCall = capture.facilitator.find((call) => isSettlePath(call.path));
   const settled = settleCall !== undefined && settleCall.status >= 200 && settleCall.status < 300;
   const upstreamCall = capture.upstream[0];
   const upstreamCalled = capture.upstream.length > 0;

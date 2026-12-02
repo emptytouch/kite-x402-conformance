@@ -221,11 +221,11 @@ x402conf verify --defect forged-claim --json > x402-c4-negative-control.json   #
 x402conf verify-replay [options]
 ```
 
-在**内置 sandbox** 中执行 C5 的三个重放场景，每个场景两次真实 HTTP 请求，输出 13 条断言。sandbox 由独立 mock upstream、mock facilitator、独立 mock cache 与有状态合成 seller 组成。`settled` / `upstreamCalled` / `cacheHit` 分别取自 facilitator / upstream / cache 的请求日志；seller 响应中的 `x-c5-cache-claim` 只是证据，不参与判定。
+在**内置 sandbox** 中执行 C5 的三个重放场景，每个场景两次真实 HTTP 请求，输出 14 条断言。sandbox 由独立 mock upstream、mock facilitator、独立 mock cache 与有状态合成 seller 组成。`settled` / `upstreamCalled` / `cacheHit` 分别取自 facilitator / upstream / cache 的请求日志；seller 响应中的 `x-c5-cache-claim` 只是证据，不参与判定。
 
 | 参数 | 说明 |
 |---|---|
-| `--defect <mode>` | 注入一种重放缺陷：`none`（默认）、`nonce-rebill`、`idem-no-cache`、`idem-cached-rebill`、`nonce-reuse-bypass`、`bad-receipt`、`forged-claim`、`first-not-settled` |
+| `--defect <mode>` | 注入一种重放缺陷：`none`（默认）、`nonce-rebill`、`idem-no-cache`、`idem-cached-rebill`、`nonce-reuse-bypass`、`nonce-reuse-forward`、`bad-receipt`、`forged-claim`、`first-not-settled` |
 | `--timeout <ms>` | 每次请求的超时，默认 5000，必须是正整数且在 Node 定时器范围内 |
 | `--json` | 输出机器可读报告，含 `sandbox.captures` / `observations` / `contradictions` |
 
@@ -234,13 +234,13 @@ x402conf verify-replay [options]
 ```bash
 $ x402conf verify-replay
 ...
-13 passed, 0 failed, 0 skipped   # exit=0
+14 passed, 0 failed, 0 skipped   # exit=0
 
 $ x402conf verify-replay --defect idem-cached-rebill
 FAIL  c5.idempotency.cached
 FAIL  c5.idempotency.no-rebill
 FAIL  c5.idempotency.no-forward
-10 passed, 3 failed, 0 skipped   # exit=1
+11 passed, 3 failed, 0 skipped   # exit=1
 ```
 
 `--json` 的 `command` 为 `verify-replay`，`sandbox` 对象结构：

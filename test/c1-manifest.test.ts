@@ -261,13 +261,46 @@ describe("C1 manifest consistency", () => {
     }
   });
 
-  it("allows the same path on two different networks", () => {
+  it("allows the same path on two different networks when both are observed", () => {
     expectAllPass(
       goodInput({
         manifest: [manifestEntry(), manifestEntry({ network: "eip155:2366" })],
         observed: [observedEntry(), observedEntry({ network: "eip155:2366" })],
       }),
     );
+  });
+
+  it("fails a declared second chain that was never observed (silent multi-chain drift)", () => {
+    // Fail-open: a manifest declares /v1/echo on 2366 and 2368, but the probes
+    // only ever saw a 2368 challenge. compareValues is observed-driven, so the
+    // 2368 observation finds its declaration while the phantom 2366 declaration
+    // is never compared — 12/12 green, exit 0, and a client following the
+    // manifest would sign for a chain the service never advertised.
+    const input = goodInput({
+      manifest: [manifestEntry(), manifestEntry({ network: "eip155:2366" })],
+      // Both probes came back 2368 (the service answers one chain per path).
+      observed: [observedEntry(), observedEntry()],
+    });
+    const results = verdict(input);
+    const network = results.get("c1.network-match")!;
+    expect(network.status).toBe("fail");
+    expect(network.detail).toContain("2366");
+    // The phantom declaration is a network mismatch, not a ghost path: the
+    // path itself was observed, so no-ghost must stay green (no double red).
+    expect(results.get("c1.no-ghost")!.status).toBe("pass");
+    for (const [id, result] of results) {
+      if (id !== "c1.network-match") expect(result.status, id).toBe("pass");
+    }
+  });
+
+  it("fails an unobserved declared chain even when it carries a different payTo", () => {
+    // The dangerous variant: the phantom chain points at a different receiver.
+    // It must still be caught by network-match, not silently ignored.
+    const input = goodInput({
+      manifest: [manifestEntry(), manifestEntry({ network: "eip155:2366", payTo: OTHER_ADDRESS })],
+      observed: [observedEntry(), observedEntry()],
+    });
+    expect(verdict(input).get("c1.network-match")!.status).toBe("fail");
   });
 
   it("does not compare fields across different paths", () => {

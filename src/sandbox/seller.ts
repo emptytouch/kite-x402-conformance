@@ -172,7 +172,9 @@ export async function startSandboxSeller(options: {
     await upstream.arrayBuffer();
 
     if (upstreamStatus >= 400) {
-      if (defect === "charge-on-error") await postJson(`${options.facilitatorUrl}/settle`, { path }, timeoutMs);
+      if (defect === "charge-on-error") {
+        await postJson(`${options.facilitatorUrl}/settle?source=charge-on-error`, { path }, timeoutMs);
+      }
       finish(upstreamStatus, { error: "upstream failed" });
       return;
     }
