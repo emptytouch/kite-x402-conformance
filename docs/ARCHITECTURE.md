@@ -20,14 +20,22 @@ kite-x402-conformance/
 │  │  ├─ c2-challenge.ts      # C2：402 挑战结构（10 条断言）
 │  │  ├─ c3-authorization.ts  # C3：授权可构造（14 条断言）
 │  │  ├─ c4-settlement-order.ts # C4：结算时序（12 条断言，输入为注入的四探针观测）
-│  │  └─ c5-replay-idempotency.ts # C5：重放幂等（14 条断言，纯函数）
+│  │  ├─ c5-replay-idempotency.ts # C5：重放幂等（14 条断言，纯函数）
+│  │  ├─ c6-facilitator-errors.ts # C6：依赖失败语义矩阵（13 条断言）
+│  │  └─ c8-doctor.ts         # C8：环境自检（9 项，纯函数）
 │  ├─ probes/
 │  │  ├─ settlement-order.ts  # C4 runner：编排四探针，从 mock 日志生成可信观测
-│  │  └─ replay.ts            # C5 runner：三场景×两次尝试，从三组 mock 日志生成观测
+│  │  ├─ replay.ts            # C5 runner：三场景×两次尝试，从三组 mock 日志生成观测
+│  │  ├─ facilitator-errors.ts # C6 runner：可控故障 facilitator 四场景
+│  │  └─ environment.ts       # C8 runner：RPC 探针，fetcher 可注入
+│  ├─ report/
+│  │  └─ junit.ts             # JUnit XML serializer（转义、pass/fail/skip 映射）
 │  └─ sandbox/
 │     ├─ mock-services.ts     # 独立 mock upstream / facilitator / cache，各自持有请求日志
 │     ├─ seller.ts            # C4 被测合成卖家，可注入 6 种结算时序缺陷
-│     └─ replay-seller.ts     # C5 有状态被测卖家，可注入 7 种重放/幂等缺陷
+│     ├─ replay-seller.ts     # C5 有状态被测卖家，可注入 7 种重放/幂等缺陷
+│     ├─ faulty-facilitator.ts # C6 可控故障 facilitator（断连 / 超时）
+│     └─ error-seller.ts      # C6 被测卖家，可注入 3 种错误处理缺陷
 ├─ test/
 │  ├─ c1-manifest.test.ts     # C1 清单比对、来源独立性、输入安全
 │  ├─ c2-challenge.test.ts    # C2 正例、反例、别名、边界
@@ -63,6 +71,11 @@ kite-x402-conformance/
 | `checks/c4-settlement-order.ts` | C4 的 12 条时序断言，输入为四个探针的可信观测；收据解码是纯计算 | 网络 IO、报告输出、探针采集（属 runner） |
 | `checks/c5-replay-idempotency.ts` | C5 的 14 条重放断言，输入为三场景两次尝试的观测 | 网络 IO、报告输出、探针采集 |
 | `checks/c1-manifest.ts` | C1 的 12 条清单一致性断言，纯函数 | 解析 YAML、发请求、判断清单来源真伪 |
+| `checks/c6-facilitator-errors.ts` | C6 的 13 条依赖失败语义断言，输入为四场景可信观测与显式 `--policy` | 网络 IO、判断 402 与 5xx 哪种更优 |
+| `checks/c8-doctor.ts` | C8 的 9 项环境断言，输入为 RPC 探针结果与配置 | 网络 IO、签名、读私钥值 |
+| `probes/facilitator-errors.ts` | C6 runner：启动故障 facilitator + 合成卖家，从 mock 日志生成四场景观测 | 判定断言、报告输出 |
+| `probes/environment.ts` | C8 runner：`eth_chainId` / `eth_getCode` 只读探针，fetcher 可注入 | 判定断言、签名、广播 |
+| `report/junit.ts` | 把 CheckResult 序列化为 JUnit XML，转义所有服务可控文本 | 改变 verdict / 退出码 |
 | `probes/settlement-order.ts` | C4 runner：启动 sandbox、顺序发四个探针、从 mock 日志生成观测 | 判定断言（交给 checks）、报告输出 |
 | `probes/replay.ts` | C5 runner：三场景各两次尝试，从三组 mock 日志生成观测；规范化矛盾并保留原始证据 | 判定断言、报告输出 |
 | `sandbox/mock-services.ts` | 独立 mock upstream / facilitator / cache；各自持有可 drain 的请求日志 | 判定合规性 |

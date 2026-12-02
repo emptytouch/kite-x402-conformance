@@ -6,6 +6,7 @@ import pc from "picocolors";
 import { isAddress } from "viem";
 
 import { checkAuthorization } from "./checks/c3-authorization.js";
+import { ERROR_POLICIES, type ErrorPolicy } from "./checks/c6-facilitator-errors.js";
 import { formatJUnitReport } from "./report/junit.js";
 import { parseManifest } from "./manifest.js";
 import { runManifestProbes } from "./probes/manifest.js";
@@ -13,8 +14,11 @@ import { checkChallenge } from "./checks/c2-challenge.js";
 import type { CheckResult } from "./checks/types.js";
 import { ConfigError, loadConfig, type Config } from "./config.js";
 import { KITE_NETWORKS, networkByName, type KiteNetworkName } from "./networks.js";
+import { probeEnvironment } from "./probes/environment.js";
+import { runFacilitatorErrorProbes } from "./probes/facilitator-errors.js";
 import { runReplayProbes } from "./probes/replay.js";
 import { runSandboxSettlementProbes } from "./probes/settlement-order.js";
+import { C6_DEFECTS, isC6Defect, type C6Defect } from "./sandbox/error-seller.js";
 import { C5_DEFECTS, isC5Defect, type C5Defect } from "./sandbox/replay-seller.js";
 import { SANDBOX_DEFECTS, isSandboxDefect, type SandboxDefect } from "./sandbox/seller.js";
 import { decodeHeaderValue, encodeHeaderValue } from "./wire.js";
@@ -120,7 +124,7 @@ function printHuman(
 }
 
 interface EmitInput {
-  readonly command: "check" | "authorize" | "verify" | "verify-replay" | "verify-manifest";
+  readonly command: "check" | "authorize" | "verify" | "verify-replay" | "verify-manifest" | "verify-errors" | "doctor";
   readonly target: string;
   readonly network: KiteNetworkName;
   readonly results: readonly CheckResult[];
@@ -508,6 +512,79 @@ async function runReplayVerify(options: ReplayVerifyOptions): Promise<number> {
   });
 }
 
+interface ErrorVerifyOptions {
+  policy?: string;
+  defect?: string;
+  timeout?: string;
+  json?: boolean;
+  reporter?: string;
+}
+
+/**
+ * C6 sandbox verification: four facilitator failures (unreachable / timeout,
+ * at verify and at settle) against the synthetic seller. A pass says the
+ * seller followed the configured error policy under those injected faults;
+ * no real facilitator or funds are involved.
+ */
+async function runVerifyErrors(options: ErrorVerifyOptions): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
+  const rawPolicy = options.policy ?? "402";
+  if (!(ERROR_POLICIES as readonly string[]).includes(rawPolicy)) {
+    console.error(pc.red(`unknown --policy "${rawPolicy}"; expected one of: ${ERROR_POLICIES.join(", ")}`));
+    return EXIT.runtimeError;
+  }
+  const policy: ErrorPolicy = rawPolicy as ErrorPolicy;
+  const rawDefect = options.defect ?? "none";
+  if (!isC6Defect(rawDefect)) {
+    console.error(pc.red(`unknown --defect "${rawDefect}"; expected one of: ${C6_DEFECTS.join(", ")}`));
+    return EXIT.runtimeError;
+  }
+  const defect: C6Defect = rawDefect;
+  const timeoutMs = parseInteger(options.timeout ?? "500", 1);
+  if (timeoutMs === undefined || timeoutMs > 2_147_483_647) {
+    console.error(pc.red(`invalid --timeout "${options.timeout ?? ""}"`));
+    return EXIT.runtimeError;
+  }
+
+  let run: Awaited<ReturnType<typeof runFacilitatorErrorProbes>>;
+  try {
+    run = await runFacilitatorErrorProbes({ policy, defect, timeoutMs });
+  } catch (error) {
+    console.error(pc.red(`facilitator-error verification failed: ${error instanceof Error ? error.message : String(error)}`));
+    console.error(pc.dim("this is a runner/transport failure, not a conformance verdict"));
+    return EXIT.runtimeError;
+  }
+
+  const notes = [
+    "sandbox only: faulty mock facilitator + synthetic seller, no real chain, no funds",
+    "upstreamCalled / settled come from mock request logs, never from seller headers",
+    `--policy ${policy}: a compliant seller answers ${policy === "402" ? "402" : "5xx"} on dependency failure`,
+  ];
+  return emit({
+    command: "verify-errors",
+    target: `sandbox:${defect}`,
+    network: "testnet",
+    results: run.results,
+    reporter,
+    extra: {
+      errors: {
+        policy,
+        defect,
+        endpoints: run.endpoints,
+        observations: run.observations,
+        captures: run.captures,
+      },
+    },
+    notes,
+    durationMs: Date.now() - started,
+  });
+}
+
 interface ManifestVerifyOptions {
   manifest?: string;
   manifestUrl?: string;
@@ -801,6 +878,25 @@ program
   });
 
 program
+  .command("verify-errors")
+  .description("run C6 facilitator-failure probes against the built-in sandbox (no real funds)")
+  .argument("[unexpected...]", "no positional arguments; use --policy / --defect")
+  .option("--policy <402|5xx>", "expected seller response when the facilitator fails", "402")
+  .option("--defect <mode>", `inject one error-handling bug: ${C6_DEFECTS.join(" | ")}`, "none")
+  .option("--timeout <ms>", "per-request timeout in milliseconds", "500")
+  .option("--json", "alias for --reporter json (raw mock logs included)")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
+  .action(async (unexpected: string[], options: ErrorVerifyOptions) => {
+    if (unexpected.length > 0) {
+      console.error(pc.red(`verify-errors takes no positional arguments; got: ${unexpected.join(" ")}`));
+      console.error(pc.dim("use --policy <402|5xx> and --defect <mode>"));
+      process.exitCode = EXIT.runtimeError;
+      return;
+    }
+    process.exitCode = await runVerifyErrors(options);
+  });
+
+program
   .command("verify-manifest")
   .description("run C1 manifest consistency against real HTTP 402 probes (no payment, no chain state)")
   // Same Commander trap as the other verify commands: excess positional
@@ -823,6 +919,66 @@ program
     process.exitCode = await runVerifyManifest(options);
   });
 
+interface DoctorOptions {
+  timeout?: string;
+  rpcUrl?: string;
+  assetAddress?: string;
+  json?: boolean;
+  reporter?: string;
+}
+
+/**
+ * C8 doctor. Exit codes follow the same contract as other commands: a
+ * critical environment problem is 1, an advisory one (unconfirmed mainnet
+ * endpoints) is 2, and a transport/probe failure is 3. A `skip` is never a
+ * pass — an unset private key is reported as such, never as "ready to pay".
+ */
+async function runDoctor(options: DoctorOptions, config: Config): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
+  const timeoutMs = parseInteger(options.timeout ?? "5000", 1);
+  if (timeoutMs === undefined || timeoutMs > 2_147_483_647) {
+    console.error(pc.red(`invalid --timeout "${options.timeout ?? ""}"`));
+    return EXIT.runtimeError;
+  }
+  if (options.assetAddress !== undefined && !isAddress(options.assetAddress)) {
+    console.error(pc.red(`--asset-address must be a 0x-prefixed EVM address`));
+    return EXIT.runtimeError;
+  }
+
+  let run: Awaited<ReturnType<typeof probeEnvironment>>;
+  try {
+    run = await probeEnvironment(config, {
+      timeoutMs,
+      ...(options.rpcUrl === undefined ? {} : { rpcUrl: options.rpcUrl }),
+      ...(options.assetAddress === undefined ? {} : { assetAddress: options.assetAddress }),
+    });
+  } catch (error) {
+    console.error(pc.red(`doctor probe failed: ${error instanceof Error ? error.message : String(error)}`));
+    return EXIT.runtimeError;
+  }
+
+  const notes = [
+    "doctor checks the local environment only; it never signs, pays or broadcasts a transaction",
+    "unconfirmed endpoints are reported, never guessed — supply KITE_RPC_URL for mainnet",
+    "private key presence is reported without ever reading its value into the output",
+  ];
+  return emit({
+    command: "doctor",
+    target: "environment",
+    network: config.network,
+    results: run.results,
+    reporter,
+    extra: { environment: run.input },
+    notes,
+    durationMs: Date.now() - started,
+  });
+}
+
 program
   .command("networks")
   .description("list the Kite networks this build knows about")
@@ -839,6 +995,20 @@ program
     if (config.rpcUrl !== undefined) {
       console.log(`\nKITE_RPC_URL overrides rpc for ${config.network}; it is not used for chain calls in ${VERSION}`);
     }
+  });
+
+program
+  .command("doctor")
+  .description("check local environment: network, RPC chain id, asset bytecode and config (no funds)")
+  .option("--timeout <ms>", "RPC probe timeout in milliseconds", "5000")
+  .option("--rpc-url <url>", "override the RPC URL to probe")
+  .option("--asset-address <address>", "override the asset address whose bytecode is checked")
+  .option("--json", "alias for --reporter json")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
+  .action(async (options: DoctorOptions) => {
+    const config = loadConfigOrExit();
+    if (config === undefined) return;
+    process.exitCode = await runDoctor(options, config);
   });
 
 program

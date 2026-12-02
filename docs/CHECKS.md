@@ -11,6 +11,8 @@
 | **C3** | **授权可构造（EIP-712 域 + EIP-3009 可恢复签名）** | **14** | **已实现** | W2 ✅ |
 | **C4** | **结算时序（无签名不转发、上游失败不结算、成功返收据）** | **12** | **已实现** | W2 ✅ |
 | **C5** | **重放与幂等（同签名 / 同键 / 换键绕过）** | **14** | **已实现** | **W3 ✅** |
+| **C6** | **facilitator 不可达 / 超时的错误语义矩阵** | **13** | **已实现（判定层 + 可控故障 sandbox runner）** | **P1 ✅** |
+| **C8** | **`doctor` 环境自检** | **9** | **已实现（RPC 探针可注入 fetcher）** | **P1 / W4 ✅** |
 
 ## C1 · 清单一致性
 
@@ -480,6 +482,46 @@ skip 恒不等于通过。
 | 并发请求下的竞态去重 | 需要同时发多个请求的时序控制 | 未来 runner |
 | 服务端自报 `settled` / `cacheHit` 是否真实 | sandbox runner 已用独立 mock 日志规避；`x-c5-cache-claim` 只作证据；真实服务仍需自己的可信遥测 | `src/probes/replay.ts`（sandbox），真实遥测未实现 |
 | 收据 tx hash 对应的链上交易是否成功 | 需要读链 | 未来 runner 的 live 模式 |
+
+## C6 · facilitator 错误语义矩阵
+
+依赖失败时最容易出现的两类亏损：付费内容在没有验证的情况下被转发（`verify` 故障仍 upstream），以及在 facilitator 不可用时仍然记录扣款。至于此时卖家该回 402 还是 5xx，模板之间确有差异——axum 把所有 verify / settle 失败归一为 402，部分 TS 栈返回 5xx。C6 不替调用方做这个选择，而是要求显式声明 `--policy 402|5xx`，然后检查实际响应是否遵守它。未知策略在边界拒绝。
+
+### 输入：四场景 × 独立 mock 日志
+
+`src/probes/facilitator-errors.ts` 启动可控故障 facilitator、正常 upstream 与合成卖家，依次触发 `verify-unreachable`、`verify-timeout`、`settle-unreachable`、`settle-timeout`。不可达是直接断开 socket，超时是延迟到卖家自己的超时之后，确保故障真实发生。观测字段：
+
+| 字段 | 来源 | 含义 |
+|---|---|---|
+| `responseStatus` | runner 实际收到的 seller 响应 | 客户端看到的 HTTP 状态 |
+| `upstreamCalled` | mock upstream 请求日志 | 付费内容是否被转发 |
+| `settled` | facilitator 日志中成功的 `/settle-ok` | 是否发生真实扣款；失败的 settle 不算 |
+
+`/settle-ok` 端点保持健康：缺陷卖家若「依赖失败仍强行结算」，其调用会成功并留在日志里，不会被失败响应掩盖。seller 自报的任何头都不参与判定。
+
+### 断言表（13 条）
+
+| id | 断言 | 级别 |
+|---|---|---|
+| `c6.scenarios` | 四个场景各出现一次且字段合法 | critical |
+| `c6.<scenario>.status` | 响应状态符合 `--policy`（402 精确匹配；5xx 为 500–599） | critical |
+| `c6.<scenario>.no-forward` | 依赖失败时未触达付费上游 | critical |
+| `c6.<scenario>.no-settle` | 依赖失败时没有成功结算 | critical |
+
+`<scenario>` 为上述四个之一，共 12 条。缺少 / 重复 / getter 换值的观测只会让 `c6.scenarios` 失败并把该场景的三条断言置为 skip，不会借原型链或重复读取制造假通过。
+
+### C6 明确不检查的东西
+
+真实 facilitator 的故障语义（部分响应、错误码分类、重试策略）、链上是否真的扣款、以及 402 与 5xx 哪种策略更优——这三件都需要外部事实或产品决策，不属于协议一致性检查。
+
+## C8 · doctor 环境自检
+
+doctor 回答的是「这台机器是否具备运行 Kite 检查的条件」，不回答「卖家是否合规」，也不给出安全结论。9 项输出：`c8.network`、`c8.endpoints-verified`、`c8.rpc-configured`、`c8.rpc-reachable`、`c8.chain-id`、`c8.asset-code`、`c8.facilitator-configured`、`c8.private-key-configured`、`c8.expected-pay-to-configured`。
+
+- 只读探针：`eth_chainId` 的十进制值必须等于所选网络 chainId；`eth_getCode` 只判断资产地址是否有字节码。不查询余额、不调用 facilitator、不签名、不广播。
+- fail-closed：RPC 返回 HTML、JSON-RPC `error`、非安全整数 chainId、非法 hex 一律判失败或 skip，不猜测链号。RPC 不可达时 `chain-id` 为 skip 而非 pass。
+- 未确证端点不硬编码：mainnet 的 RPC / 浏览器在本构建中为 `null`，`c8.endpoints-verified` 报 warning；显式提供 `KITE_RPC_URL` 或 `--rpc-url` 后才会探测。
+- 私钥只报「已配置 / 未设置」，`private-key-configured` 恒为 skip（因为 `--pay` 未实现），值不进入终端、JSON 或 JUnit 输出。
 
 ## 待确认项（写在明面上，不猜）
 

@@ -15,7 +15,8 @@
 | C1 清单一致性（判定层 + 清单解析 + HTTP 探针） | ✅ 已实现 | `src/manifest.ts` 解析 JSON / 受限 YAML，`src/probes/manifest.ts` 对真实端点发 402 探针；**不发付款、不结算、不读链**，清单真实性由来源标记而非密码学验证 |
 | C4 结算时序（判定层 + sandbox runner） | ✅ 已实现 | `checkSettlementOrder` 纯函数 12 断言；`x402conf verify` 用独立 mock 日志产生四探针观测。**只测内置合成卖家，不连真实服务** |
 | C5 重放与幂等（判定层 + sandbox runner） | ✅ 已实现 | `checkReplayIdempotency` 纯函数 14 断言；`x402conf verify-replay` 用独立 mock upstream / facilitator / cache 日志产生三场景观测。**只测内置合成卖家，不读链上 `authorizationState`** |
-| `doctor` 环境自检 | ❌ 未实现 | 计划 W4 |
+| C6 facilitator 错误语义矩阵 + `verify-errors` | ✅ 已实现 | `src/checks/c6-facilitator-errors.ts` 13 断言 + 可控故障 facilitator；`--policy 402\|5xx` 可配置；**只测内置合成卖家与注入故障的 mock，不连真实 facilitator** |
+| `doctor` 环境自检 | ✅ 已实现 | `x402conf doctor` 检查 chainId / RPC / 资产字节码 / 配置；私钥只报是否设置；**只在提供 RPC URL 时探测链上事实** |
 | `--pay` 实盘模式 | ❌ 未实现 | 私钥变量已预留，当前版本**没有任何代码读取它** |
 | `probes/`（周期探测）、SARIF reporter | ❌ 未实现 | 仅规划，未落空壳代码；JUnit 已实现 |
 
@@ -32,6 +33,8 @@
 - C5 的「同 nonce 重新签名」用本地第二个合法签名标记模拟，不读链上 `authorizationState`；「缓存命中」来自本地 mock cache，不代表真实服务端缓存策略。
 - C4 / C5 runner 都依赖 seller 在**响应返回前**完成对上游与 facilitator 的调用。runner 在每次探针 / 尝试前清空日志并顺序等待响应，因此同步调用能可靠归属；若被测卖家在后台异步结算，日志可能落到下一次尝试，需要该卖家自己提供按请求关联的遥测。当前 sandbox seller 不存在这个问题（C5 的 cache 查询同样在响应前完成）。
 - 内置 mock facilitator 对任何 `/settle` 调用都返回 200：C4 检验的是**卖家是否在正确时点调用结算**，不是 facilitator 是否批准结算，也不检验交易是否上链。
+- `x402conf doctor` 只在拿到 RPC URL 时发 `eth_chainId` / `eth_getCode`：前者的十进制值必须等于所选网络的 chainId，后者只判断是否有字节码。它不查询余额、不调用 facilitator、不签名、不广播。mainnet 的 RPC / 浏览器地址在本构建中未确证，`doctor` 报 warning 而不是填入猜测值；可通过 `KITE_RPC_URL` 或 `--rpc-url` 显式提供。私钥是否存在只以布尔量报告，值永不写入 JSON / JUnit / 终端输出。
+- C6 的故障是**注入**的：mock facilitator 对不可达场景直接断开 socket，对超时场景延迟到卖家超时之后。真实 facilitator 的故障模式（部分响应、错误码语义、重试）不在 C6 覆盖内；`--policy` 由调用方声明期望，工具不判断 402 与 5xx 哪种"更正确"。
 - 目前**没有**任何真实链上结算记录。若后续产生，必须写入 `docs/EVIDENCE.md` 并附可点开的交易链接；在此之前，任何「已验证真实结算」的说法都不成立。`verify` / `verify-replay` 通过只意味着「在 sandbox 观测下时序或重放防护正确」，不意味着被测对象是真实服务、也不意味着观测来自真实结算。
 
 ## 未确证的信息

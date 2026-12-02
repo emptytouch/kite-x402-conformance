@@ -66,9 +66,13 @@ $ npm run check
  ✓ test/replay-runner.test.ts (21 tests)
  ✓ test/cli-usage-exit.test.ts (7 tests)
  ✓ test/junit-report.test.ts (20 tests)
+ ✓ test/c6-facilitator-errors.test.ts (23 tests)
+ ✓ test/facilitator-errors-runner.test.ts (12 tests)
+ ✓ test/c8-doctor.test.ts (11 tests)
+ ✓ test/doctor-runner.test.ts (11 tests)
 
- Test Files  13 passed (13)
-      Tests  310 passed (310)
+ Test Files  17 passed (17)
+      Tests  367 passed (367)
 
 > tsc -p tsconfig.build.json
 exit=0
@@ -174,9 +178,11 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 | CLI 用法错误退出码对齐 | `src/cli.ts` | — | 5 | 已 commit `e5880f6` | 258 → 263 |
 | C1 多链 fail-open / C5 no-forward / 多 option 观测 | `src/checks/c1-manifest.ts`、`c5-replay-idempotency.ts`、`src/probes/manifest.ts`、`src/sandbox/replay-seller.ts` | C5 +1 | 7 | 已 commit `418c132` 的前序工作树 | 263 → 289，断言 13→14 |
 | C4 带 query 的 `/settle` 漏检修复 | `src/sandbox/mock-services.ts`、`src/probes/settlement-order.ts`、`replay.ts`、`sandbox/seller.ts` | — | 1 | 已 commit `418c132` | 289 → 290 |
-| JUnit XML reporter | `src/report/junit.ts`、`src/cli.ts`、`src/index.ts` | — | 20 | 本次工作树，待 commit | 290 → 310 |
+| JUnit XML reporter | `src/report/junit.ts`、`src/cli.ts`、`src/index.ts` | — | 20 | 已 commit `cb49113` | 290 → 310 |
+| C6 facilitator 错误语义矩阵 + `verify-errors` | `src/checks/c6-facilitator-errors.ts`、`src/probes/facilitator-errors.ts`、`src/sandbox/faulty-facilitator.ts`、`src/sandbox/error-seller.ts` | 13 | 35 | 本次工作树，待 commit | 310 → 345 |
+| C8 `doctor` 环境自检 | `src/checks/c8-doctor.ts`、`src/probes/environment.ts` | 9 | 22 | 本次工作树，待 commit | 345 → 367 |
 
-除最后一项外都已 commit，但都未发布为新的 npm 版本，也不计入 `0.2.0` 的定稿区间。当前测试基线 310。
+除最后两项外都已 commit，但都未发布为新的 npm 版本，也不计入 `0.2.0` 的定稿区间。当前测试基线 367。
 
 需要如实区分：C1 / C4 / C5 的判定逻辑都是纯函数，输入为调用方注入的可信观测或结构化清单。C4 / C5 的 `verify` / `verify-replay` 已能真实跑完各自探针，但观测来自仓库自建的 mock 日志与合成卖家；C5 的重新签名用本地标记模拟，不读链上 `authorizationState`。C1 的 `verify-manifest` 已能解析清单并对真实端点发 HTTP 探针，但来源独立性只靠 `--manifest` / 不同 origin 的 `/.well-known/x402` 标记，不验证清单签名；它不发付款、不结算、不读链。接真实 facilitator / 链上遥测的 runner 与 `--pay` 仍未实现，**没有** live 结算证据。它们不改变 `docs/EVIDENCE.md` 的「尚无 live 记录」结论。规格见 `docs/CHECKS.md`，边界见 `docs/LIMITATIONS.md`。
 

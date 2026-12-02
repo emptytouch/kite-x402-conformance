@@ -11,9 +11,10 @@
 | `x402conf verify` | 对内置 sandbox 卖家执行 C4 四探针结算时序检查 | 已实现（仅 sandbox） |
 | `x402conf verify-replay` | 对内置 sandbox 卖家执行 C5 三场景重放/幂等检查 | 已实现（仅 sandbox） |
 | `x402conf verify-manifest` | 解析独立清单并对真实端点发 402 探针，执行 C1 清单一致性检查 | 已实现（真实 HTTP 黑盒，非 live） |
+| `x402conf verify-errors` | 对内置 sandbox 卖家执行 C6 四场景 facilitator 故障语义检查 | 已实现（仅 sandbox，可配置 402 / 5xx 期望） |
+| `x402conf doctor` | 环境自检（RPC 可达、chainId、资产字节码、配置） | 已实现（不签名、不广播） |
 | `x402conf networks` | 列出内置 Kite 网络、端点与确证状态 | 已实现 |
 | `x402conf decode <value>` | 解码 `PAYMENT-*` 头，用于排障 | 已实现 |
-| `x402conf doctor` | 环境自检（RPC 可达、chainId、资产地址） | 未实现（W4） |
 
 `--help`、`--version` 由 commander 提供。
 
@@ -392,6 +393,56 @@ re-encoded: eyJ4NDAyVmVyc2lvbiI6MiwiYWNjZXB0cyI6W119
 ```
 
 支持 base64、base64url、百分号编码与裸 JSON 四种输入；都解不出时退出码 3 并说明原因。
+
+## `verify-errors`
+
+```text
+x402conf verify-errors [--policy 402|5xx] [--defect <mode>] [--timeout <ms>]
+                       [--reporter terminal|json|junit|--json]
+```
+
+C6 把 facilitator 的四种失败（`verify` / `settle` 各自的不可达与超时）注入到独立 mock 服务，合成卖家对一个健康 facilitator 之外的依赖做出响应。检查 13 条断言：每场景的状态是否符合 `--policy`、是否把付费上游内容转发给客户端、是否发生了结算。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--policy <402\|5xx>` | `402` | 依赖失败时期望卖家返回的状态类别。axum 模板统一 402，部分 TS 栈用 5xx；工具不判断哪种更正确，只按声明检查。非法值退出码 3 |
+| `--defect <mode>` | `none` | `none` / `forward-on-verify-error` / `settle-on-error` / `wrong-status`，用于反证检查器不是空跑 |
+| `--timeout <ms>` | `500` | 卖家对 facilitator 的单请求超时；故障注入的延迟会超出该值，确保故障真实触发 |
+| `--reporter` / `--json` | `terminal` | 输出格式，见下文 |
+
+`unreachable` 由 mock 直接断开 socket 实现，`timeout` 由超过卖家超时的延迟实现；两者都在 facilitator 日志留下记录。`settled` 只看成功的 `/settle-ok`（健康端点），所以「依赖失败仍强行结算」会作为真实扣款被抓到，而不是被失败响应掩盖。
+
+```bash
+x402conf verify-errors --policy 402 --reporter junit > x402-c6.xml
+x402conf verify-errors --defect settle-on-error --json     # 期望 exit=1，四条 no-settle 失败
+```
+
+## `doctor`
+
+```text
+x402conf doctor [--timeout <ms>] [--rpc-url <url>] [--asset-address <address>]
+                [--reporter terminal|json|junit|--json]
+```
+
+C8 环境自检：检查网络名、内置端点是否已确证、RPC 可达性与 `eth_chainId` 返回值、资产地址是否有字节码、以及 facilitator / 收款方 / 私钥是否配置。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--timeout <ms>` | `5000` | RPC 探测超时 |
+| `--rpc-url <url>` | 配置或已确证端点 | 显式指定要探测的 RPC；mainnet 无内置端点时必须提供 |
+| `--asset-address <address>` | `KITE_ASSET_ADDRESS` | 要检查字节码的合约地址，必须是合法 EVM 地址 |
+
+重要边界：
+
+- **不签名、不付款、不广播交易**；只发 `eth_chainId` 与 `eth_getCode` 两个只读 JSON-RPC 调用。
+- **私钥只报「已配置/未设置」**，值不出现在终端、JSON 或 JUnit 输出中；`--pay` 在本版本尚未实现。
+- 未确证端点不硬编码：mainnet 的 RPC / 浏览器报 warning， supplied RPC 由调用方显式负责。
+- JSON-RPC 的 HTML 响应、`error` 对象、非安全整数 chainId、非法 hex 一律判为失败或 skip，**不会**被强转成看似合理的链号。
+
+```bash
+x402conf doctor --rpc-url https://rpc-testnet.gokite.ai/
+KITE_NETWORK=mainnet x402conf doctor --rpc-url <your-rpc> --reporter junit > x402-c8.xml
+```
 
 ## 输出格式 `--reporter`
 
