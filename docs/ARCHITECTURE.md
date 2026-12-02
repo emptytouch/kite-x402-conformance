@@ -22,12 +22,15 @@ kite-x402-conformance/
 │  │  ├─ c4-settlement-order.ts # C4：结算时序（12 条断言，输入为注入的四探针观测）
 │  │  ├─ c5-replay-idempotency.ts # C5：重放幂等（14 条断言，纯函数）
 │  │  ├─ c6-facilitator-errors.ts # C6：依赖失败语义矩阵（13 条断言）
+│  │  ├─ c7-live-payment.ts   # C7：实盘付款证据判定（7 条断言，纯函数）
 │  │  └─ c8-doctor.ts         # C8：环境自检（9 项，纯函数）
 │  ├─ probes/
 │  │  ├─ settlement-order.ts  # C4 runner：编排四探针，从 mock 日志生成可信观测
 │  │  ├─ replay.ts            # C5 runner：三场景×两次尝试，从三组 mock 日志生成观测
 │  │  ├─ facilitator-errors.ts # C6 runner：可控故障 facilitator 四场景
 │  │  └─ environment.ts       # C8 runner：RPC 探针，fetcher 可注入
+│  ├─ live/
+│  │  └─ pay.ts               # C7 runner：报价、EIP-3009 签名、HTTP 提交、收据与链上核验、脱敏
 │  ├─ report/
 │  │  └─ junit.ts             # JUnit XML serializer（转义、pass/fail/skip 映射）
 │  └─ sandbox/
@@ -42,6 +45,8 @@ kite-x402-conformance/
 │  ├─ c3-authorization.test.ts# C3 正例、拒付路径、窗口边界、归因
 │  ├─ c4-settlement-order.test.ts # C4 四探针正例、时序反例、收据与 skip 边界
 │  ├─ c5-replay-idempotency.test.ts # C5 三场景正例与空洞通过反例
+│  ├─ c7-live-payment.test.ts # C7 判定层正例、级联失败、skip ≠ pass、机密扫描
+│  ├─ pay-runner.test.ts      # C7 runner：注入 fetcher + 本地回环 CLI，含失败与脱敏反证
 │  ├─ settlement-order-runner.test.ts # C4 runner 七种模式、信任边界、CLI 契约
 │  ├─ replay-runner.test.ts   # C5 runner 八种模式、场景隔离、缓存自报反证、CLI 契约
 │  ├─ eip712.test.ts          # 手写编码与 viem 逐字节比对、黄金值、签名解析
@@ -72,7 +77,9 @@ kite-x402-conformance/
 | `checks/c5-replay-idempotency.ts` | C5 的 14 条重放断言，输入为三场景两次尝试的观测 | 网络 IO、报告输出、探针采集 |
 | `checks/c1-manifest.ts` | C1 的 12 条清单一致性断言，纯函数 | 解析 YAML、发请求、判断清单来源真伪 |
 | `checks/c6-facilitator-errors.ts` | C6 的 13 条依赖失败语义断言，输入为四场景可信观测与显式 `--policy` | 网络 IO、判断 402 与 5xx 哪种更优 |
+| `checks/c7-live-payment.ts` | C7 的 7 条实盘证据断言，输入为 runner 注入的报价 / 自校验 / 提交 / 收据 / 链上观察 | 网络 IO、签名、读私钥值 |
 | `checks/c8-doctor.ts` | C8 的 9 项环境断言，输入为 RPC 探针结果与配置 | 网络 IO、签名、读私钥值 |
+| `live/pay.ts` | C7 runner：构造并本地校验 EIP-3009、提交付款、解析收据、核验链上 Transfer、扫描机密泄漏 | 判定层断言、报告输出、保管私钥 |
 | `probes/facilitator-errors.ts` | C6 runner：启动故障 facilitator + 合成卖家，从 mock 日志生成四场景观测 | 判定断言、报告输出 |
 | `probes/environment.ts` | C8 runner：`eth_chainId` / `eth_getCode` 只读探针，fetcher 可注入 | 判定断言、签名、广播 |
 | `report/junit.ts` | 把 CheckResult 序列化为 JUnit XML，转义所有服务可控文本 | 改变 verdict / 退出码 |
@@ -84,7 +91,7 @@ kite-x402-conformance/
 | `checks/parse.ts` | 字段别名读取（`amount`/`maxAmountRequired` 等），一份规则两处复用 | 判断合规性 |
 | `eip712.ts` | 手写 EIP-712 域分隔符与结构散列、EIP-3009 摘要、65 字节签名解析（含 v 与低 s 判定） | 决定断言级别 |
 
-依赖方向：`cli → probes → sandbox → checks → (wire, networks, eip712)`，另有 `cli → checks`。`config` 只被 `cli` 使用；`verify` 不读环境变量。`checks` 内部不发请求、不读环境变量，因此可以用固定输入做单测——C3 的 `now` 也是这样从 runner 注入的，否则测试会随系统时钟漂移。runner 可以以任何方式产生观测，但 C4 / C5 的 `settled` / `upstreamCalled` / `cacheHit` 必须来自独立 mock 日志；seller 自报的头部只进入 `responseHeaders` 作证据，不参与判定。`verify` 与 `verify-replay` 都不读环境变量。
+依赖方向：`cli → probes → sandbox → checks → (wire, networks, eip712)`，另有 `cli → checks` 与 `cli → live/pay → checks`。`config` 只被 `cli` 使用；`verify` 不读环境变量。`checks` 内部不发请求、不读环境变量，因此可以用固定输入做单测——C3 的 `now` 也是这样从 runner 注入的，否则测试会随系统时钟漂移。runner 可以以任何方式产生观测，但 C4 / C5 的 `settled` / `upstreamCalled` / `cacheHit` 必须来自独立 mock 日志；seller 自报的头部只进入 `responseHeaders` 作证据，不参与判定。`verify` 与 `verify-replay` 都不读环境变量。
 
 `eip712.ts` 不调用 viem 的 `hashTypedData`，而是显式拼每一段字节：签名失败时，唯一能定位问题的产物是 domain separator 与 struct hash，而不是一个不透明摘要。代价是这段编码必须被独立验证，所以 `test/eip712.test.ts` 同时做了两件事——与 viem 的 `domainSeparator` / `hashTypedData` 逐字节比对，以及固定一组 Kite testnet 的黄金值。
 
@@ -111,6 +118,23 @@ kite-x402-conformance/
 ```
 
 前置断言失败时，后续依赖它的断言记为 `skip` 而不是 `fail`，避免一个根因刷出十条红字；同时报告底部明确提示「skip 不代表通过」。
+
+## 关键流程：一次 `check --pay`（C7）
+
+```
+1. cli 校验 --pay + KITE_PAYER_PRIVATE_KEY（缺失 → exit 3，不联网）
+2. 与 dry-run 共用第一次 GET 的 402 响应，先跑 10 条 C2
+3. C2 有 critical 失败 → 把失败 id 放入 preflight，runner 不签名不提交
+4. live/pay.ts 从 accepts 中选一份无歧义报价；别名冲突 / unsafe number / 零金额 / 错链 / 错收款方 / 短超时 → c7.quote fail
+5. privateKeyToAccount(...).signTypedData() 本地签 EIP-3009；提交前跑一遍完整 C3（14 条）
+6. 第二次 GET 带 PAYMENT-SIGNATURE → 目标是调用方 URL（不是挑战自报 resource.url）
+7. 解析 2xx 的 PAYMENT-RESPONSE → txHash；缺头 / success=false / 非法 hash → c7.receipt fail
+8. eth_getTransactionReceipt(txHash) → status 0x1 + ERC-20 Transfer(from,to,value,asset) 四项匹配 → c7.chain pass
+9. 报告生成前扫描全部可输出字段：私钥 / 原始签名 / 完整付款头出现即 c7.secrecy fail
+10. 汇总 C2 + 7 条 C7 → 渲染；runner 传输失败 exit 3，conformance 失败 exit 1/2
+```
+
+HTTP 与 JSON-RPC 的 fetcher、时钟、nonce 工厂都可注入；`src/checks/c7-live-payment.ts` 是纯函数，只接受布尔量和哈希，因此不需要私钥就能对攻击输入做单测。`--no-chain-verify` 或无 RPC 时第 8 步记为 `skip`，不会被当成 pass。本仓库没有 live 记录，测试用公开测试键 + 本地回环合成服务跑完整链路。
 
 ## 关键流程：一次 `authorize`
 

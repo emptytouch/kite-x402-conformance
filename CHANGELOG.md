@@ -6,6 +6,7 @@
 
 ### Added
 
+- **C7 显式 opt-in 实盘付款与结算证据（`check <url> --pay`）**：方案 W4 的 `--pay` 落地。新增纯判定层 `src/checks/c7-live-payment.ts`（7 断言：mode / quote / authorization / submission / receipt / chain / secrecy）与可注入 HTTP + JSON-RPC fetcher 的 `src/live/pay.ts`。默认 `check` 只读不签名；只有显式 `--pay` 且配置 `KITE_PAYER_PRIVATE_KEY` 才签 EIP-3009、提交 `PAYMENT-SIGNATURE`、解析 `PAYMENT-RESPONSE`，并默认用 `eth_getTransactionReceipt` + ERC-20 `Transfer` 日志（from / to / value / asset 四项全匹配）核验链上转账。报价别名冲突 / unsafe number / 零金额 / 错链 / 错收款方 / 短超时 fail-closed；提交前跑完整 C3 自校验，C2 critical 失败直接阻止签名；提交目标是调用方给的 URL，不是挑战自报的 `resource.url`。私钥、原始签名与完整付款头永不进入终端 / JSON / JUnit / EVIDENCE，`c7.secrecy` 在报告生成前扫描全部可输出字段。提交传输失败按 runner error 退出 3，非 2xx / 缺收据 / 链上失败按 conformance 退出 1；`--no-chain-verify` 或无 RPC 时 `c7.chain` 是 skip 且命令退出 3，绝不写成「链上已验证」。两轮独立复审又修掉八处真实缺口：空 / 全 skip 的 C3 结果不再算授权通过；`PAYMENT-RESPONSE` 必须有显式 `success: true`（只有 hash 不够）；C3 自校验抛错时不再靠空 `.every()` 误放行；`KITE_RPC_URL` 在 `--pay` 中真正生效；链上 skip 不再 exit 0；RPC chainId 未校验；`authorize` 的 critical skip 仍 exit 0；非 http RPC URL 未前置校验。十三项变异反证：关闭密钥泄漏断言 / 链上失败判定 / tx hash 格式校验 / 金额别名冲突 / Transfer 日志匹配 / CLI 缺键校验 / 空 C3 结果防线 / 显式 success 校验 / RPC 配置回退 / 链上 skip 退出码 / RPC chainId 校验 / `authorize` critical skip 退出码 / 非 http RPC URL 前置校验，对应测试分别 2 / 1 / 1 / 2 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 个变红，恢复后全绿。测试 367→418（C7 判定层 21 + runner 与 CLI 30）。**本仓库仍无 live 记录**：本地回环测试用的是公开测试键、合成卖家与 mock JSON-RPC，见 `docs/EVIDENCE.md`
 - **C6 facilitator 错误语义矩阵 + `verify-errors`**：方案 §3.4 P1 落地。新增纯判定层 `src/checks/c6-facilitator-errors.ts`（13 断言：四场景 × status/no-forward/no-settle + 输入快照）、可控故障 facilitator（`unreachable` 断连 / `timeout` 延迟到卖家超时之后）、合成卖家与 runner。四场景为 verify / settle 各自的不可达与超时；`--policy 402|5xx` 让调用方声明期望语义（axum 模板统一 402，部分 TS 栈用 5xx），未知策略在边界拒绝而非默认。观测只取独立 mock 日志，`/settle-ok` 保持健康以暴露「依赖失败仍强行结算」。三种缺陷（forward-on-verify-error / settle-on-error / wrong-status）分别精确触发对应断言。变异反证：关闭 `no-forward` 判定后 4 个用例变红，恢复全绿。测试 310→345
 - **C8 `doctor` 环境自检**：方案 §3.4 P1 / W4 落地。新增 `src/checks/c8-doctor.ts` 与可注入 fetcher 的 `src/probes/environment.ts`，检查链配置、RPC 可达与实际 chainId、资产地址是否有字节码、facilitator / 收款方 / 私钥是否配置。未确证端点不硬编码（mainnet 报 warning 而非假装已验证）；JSON-RPC 的 HTML 响应、error 对象、非安全整数 chainId 与非法 hex 全部 fail-closed；私钥只报「已配置/未设置」，值永不进入报告，且不发交易。测试注入 fetcher 不访问外网。变异反证：把私钥状态改为写入值后用例变红，恢复全绿。测试 345→367
 - **JUnit XML reporter（`--reporter junit`）**：方案稿验收项此前唯一未落地的报告格式。新增纯函数 `src/report/junit.ts` 与 CLI `--reporter terminal|json|junit`，五个产出判定结论的命令共用；`--json` 保留为 json 别名，与冲突的 `--reporter` 同时出现时退出码 3，不静默选一种格式。pass → 空 `testcase`、fail → `<failure type=critical|warning>`、skip → `<skipped>`（skip 永不作 pass），计数与终端报告一致；所有服务可控文本做 XML 转义并剔除 XML 1.0 非法控制字符，防止挑战方注入假通过用例；sandbox / 无 live 结算声明进 `<system-out>`；`time` 按实测耗时输出。reporter 绝不改变退出码——变异为 `junit` 一律返回 0 后 CLI 用例变红，恢复全绿。用 Python `xml.etree.ElementTree` 实测解析良性（12/0 exit 0）与 `bad-receipt`（1 failure exit 1）两份报告。测试 290→310，`docs/CLI.md` / `LIMITATIONS.md` / `TESTING.md` / `SUBMISSION.md` / `README.md` 同步
@@ -66,7 +67,7 @@ C5 现已补上 sandbox runner 与 `verify-replay` 子命令，三场景的 `set
 ### Planned
 
 - 把 C4 / C5 runner 从内置 sandbox 扩展到真实服务（需要等价遥测）；C1 接经过签名的真实清单源；链上 `authorizationState` 核验
-- `--pay` 实盘模式与 `docs/EVIDENCE.md` 首条 live 记录（W4）
+- `docs/EVIDENCE.md` 首条真实 live 记录（需 funded testnet 私钥 + 真实 x402 服务 + 区块浏览器链接；`--pay` 代码已就绪）
 - `doctor` 环境自检（W4）
 - `--reporter=junit` 与退出码在 CI 模板中的示例（视需求）
 

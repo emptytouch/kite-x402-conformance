@@ -14,6 +14,7 @@ import { checkChallenge } from "./checks/c2-challenge.js";
 import type { CheckResult } from "./checks/types.js";
 import { ConfigError, loadConfig, type Config } from "./config.js";
 import { KITE_NETWORKS, networkByName, type KiteNetworkName } from "./networks.js";
+import { runLivePayment, quoteSummary } from "./live/pay.js";
 import { probeEnvironment } from "./probes/environment.js";
 import { runFacilitatorErrorProbes } from "./probes/facilitator-errors.js";
 import { runReplayProbes } from "./probes/replay.js";
@@ -55,6 +56,19 @@ function exitCodeFor(summary: Summary): number {
   if (summary.criticalFail > 0) return EXIT.criticalFail;
   if (summary.warningFail > 0) return EXIT.warningFail;
   return EXIT.ok;
+}
+
+/**
+ * A `skip` on a critical assertion means nothing was verified. `authorize`
+ * must not hand CI a green light for an ERC-6492 payload whose three signature
+ * assertions were consciously not evaluated.
+ */
+function exitCodeForAuthorization(summary: Summary, results: readonly CheckResult[]): number {
+  const verdict = exitCodeFor(summary);
+  if (verdict !== EXIT.ok) return verdict;
+  return results.some((result) => result.status === "skip" && result.level === "critical")
+    ? EXIT.runtimeError
+    : EXIT.ok;
 }
 
 type Reporter = "terminal" | "json" | "junit";
@@ -211,9 +225,20 @@ function parseInteger(raw: string, minimum: number): number | undefined {
   return Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : undefined;
 }
 
+interface CheckOptions {
+  network?: string;
+  timeout?: string;
+  json?: boolean;
+  reporter?: string;
+  expectedPayTo?: string;
+  pay?: boolean;
+  chainVerify?: boolean;
+  rpcUrl?: string;
+}
+
 async function runCheck(
   url: string,
-  options: { network?: string; timeout?: string; json?: boolean; reporter?: string; expectedPayTo?: string },
+  options: CheckOptions,
   config: Config,
 ): Promise<number> {
   const reporter = resolveReporter(options);
@@ -232,6 +257,21 @@ async function runCheck(
   if (timeoutMs === undefined) {
     console.error(pc.red(`invalid --timeout "${options.timeout ?? ""}"`));
     return EXIT.runtimeError;
+  }
+
+  if (options.pay === true && config.payerPrivateKey === undefined) {
+    console.error(pc.red("--pay requires KITE_PAYER_PRIVATE_KEY (a 0x-prefixed 32-byte hex key)"));
+    console.error(pc.dim("no request was signed or submitted; set the variable explicitly to opt in to live payment"));
+    return EXIT.runtimeError;
+  }
+  if (options.rpcUrl !== undefined) {
+    try {
+      const parsed = new URL(options.rpcUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsupported protocol");
+    } catch {
+      console.error(pc.red(`invalid --rpc-url "${options.rpcUrl}"; expected an http(s) URL`));
+      return EXIT.runtimeError;
+    }
   }
 
   const expectedPayTo = options.expectedPayTo ?? config.expectedPayTo;
@@ -259,12 +299,82 @@ async function runCheck(
     ...(expectedPayTo ? { expectedPayTo } : {}),
   });
 
+  if (options.pay !== true) {
+    return emit({
+      command: "check",
+      target: url,
+      network,
+      results,
+      reporter,
+      notes: ["dry-run: no signature, no payment, no chain call; pass --pay to opt in to live settlement"],
+      durationMs: Date.now() - started,
+    });
+  }
+
+  const key = config.payerPrivateKey as string;
+  const rpcUrl = options.rpcUrl ?? config.rpcUrl;
+  const blocking = results
+    .filter((result) => result.status === "fail" && result.level === "critical")
+    .map((result) => `c2 critical failure: ${result.id}`);
+
+  let live: Awaited<ReturnType<typeof runLivePayment>>;
+  try {
+    live = await runLivePayment({
+      url,
+      challenge: fetched,
+      network,
+      privateKey: key as `0x${string}`,
+      timeoutMs,
+      ...(expectedPayTo === undefined ? {} : { expectedPayTo }),
+      preflight: blocking,
+      chainVerify: options.chainVerify,
+      ...(rpcUrl === undefined ? {} : { rpcUrl }),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(pc.red(`live payment runner failed: ${message}`));
+    console.error(pc.dim("no conformance verdict was produced; this is a runner error, not a seller result"));
+    return EXIT.runtimeError;
+  }
+
+  const emitted = [...results, ...live.results];
+  const notes = [
+    "live mode: opt-in --pay with KITE_PAYER_PRIVATE_KEY; the key and raw signature are never printed",
+    live.chain.kind === "checked"
+      ? "chain verification performed against eth_getTransactionReceipt with a matching ERC-20 Transfer log"
+      : `no chain verification: ${live.chain.detail}`,
+    "a C7 pass describes this one payment attempt; it is not a security audit of the service",
+    "without chain verification the command exits 3: no on-chain settlement evidence was produced",
+  ];
+  if (live.runnerError !== undefined) notes.push(live.runnerError);
+
   return emit({
     command: "check",
     target: url,
     network,
-    results,
+    results: emitted,
     reporter,
+    extra: {
+      live: {
+        mode: "live",
+        payer: live.payer,
+        quote: quoteSummary(live.quote),
+        authorization: { results: live.authorizationResults },
+        submission: live.submission,
+        paymentResponse: live.paymentResponse,
+        chain: live.chain,
+        ...(live.runnerError === undefined ? {} : { runnerError: live.runnerError }),
+      },
+    },
+    notes,
+    exitCodeOverride: (summary) => {
+      if (live.runnerError !== undefined) return EXIT.runtimeError;
+      const verdict = exitCodeFor(summary);
+      // C7 exists to produce settlement evidence. A skipped chain check means
+      // no such evidence was produced; exiting 0 would tell CI "verified".
+      if (live.chain.kind !== "checked" && summary.fail === 0) return EXIT.runtimeError;
+      return verdict;
+    },
     durationMs: Date.now() - started,
   });
 }
@@ -379,6 +489,7 @@ async function runAuthorize(url: string | undefined, options: AuthorizeOptions, 
     results,
     reporter,
     extra: { evaluatedAt: now },
+    exitCodeOverride: (summary) => exitCodeForAuthorization(summary, results),
     durationMs: Date.now() - started,
   });
 }
@@ -808,9 +919,12 @@ program
   .option("--network <network>", "expected Kite network: mainnet | testnet")
   .option("--timeout <ms>", "request timeout in milliseconds", "10000")
   .option("--expected-pay-to <address>", "fail if the challenge advertises a different receiver")
+  .option("--pay", "explicit opt-in: sign with KITE_PAYER_PRIVATE_KEY, pay the endpoint and report settlement evidence")
+  .option("--no-chain-verify", "skip chain verification (report marks c7.chain skip and exits 3, never 0)")
+  .option("--rpc-url <url>", "override the RPC used for chain verification")
   .option("--json", "alias for --reporter json")
   .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
-  .action(async (url: string, options: { network?: string; timeout?: string; json?: boolean; reporter?: string; expectedPayTo?: string }) => {
+  .action(async (url: string, options: CheckOptions) => {
     const config = loadConfigOrExit();
     if (config === undefined) return;
     process.exitCode = await runCheck(url, options, config);
@@ -993,7 +1107,7 @@ program
       );
     }
     if (config.rpcUrl !== undefined) {
-      console.log(`\nKITE_RPC_URL overrides rpc for ${config.network}; it is not used for chain calls in ${VERSION}`);
+      console.log(`\nKITE_RPC_URL overrides rpc for ${config.network}; used by doctor and check --pay for read-only chain calls`);
     }
   });
 

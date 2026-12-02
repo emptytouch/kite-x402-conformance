@@ -2,7 +2,7 @@
 
 对 Kite 链上的 x402 收费 API 做**黑盒一致性检查**的命令行工具。输入一个 URL，输出「这个服务是否按 x402 v2 的约定收费」。
 
-当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 条断言 + 清单解析 + 真实 HTTP 402 探针）、**C2：402 挑战结构**（10 条断言）、**C3：授权可构造**（14 条断言）、**C4：结算时序**（12 条断言 + sandbox 探针执行层）与 **C5：重放与幂等**（14 条断言 + sandbox 探针执行层），共 367 个自动化测试与 CI（含 `--reporter junit` 输出，可被 CI 直接解析）。C4 / C5 用独立 mock 日志产生观测、可端到端跑通，但只测内置合成卖家。C1 的 `verify-manifest` 从独立清单出发对真实端点发 HTTP 探针，比对清单声明与实际 402 挑战；它不发付款、不结算、不读链上状态。全项目无 live 证据。
+当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（7 断言）与 **C8：环境自检**（9 项），共 418 个自动化测试与 CI（含 `--reporter junit` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、读收据并核验链上 Transfer；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
 
 ```
 $ x402conf check http://localhost:8080/v1/echo
@@ -65,7 +65,7 @@ x402 的卖家侧模板（Express / Go / Hono / Axum）都会返回 `402` 与 `P
 
 C3 纳入 Kite 的方式不是「提到 Kite 这个词」，而是把 **Kite 两条链的 chainId 真正写进 EIP-712 域**，再用一次真实的 `ecrecover` 反证：签名里承诺的链、代币、金额与挑战里说的完全一致。`c3.signature-recovery` 失败时，检查器会报告「它其实是对着 2366 签的」或「用的是 `version="2"`」——这类错在真实集成里就是收不到钱。
 
-C1 / C4 / C5 的判定逻辑都作为库函数提供（`checkManifestConsistency` / `checkSettlementOrder` / `checkReplayIdempotency`）。C4 / C5 的 `verify` / `verify-replay` 启动独立 mock 服务，从请求日志生成 `upstreamCalled` / `settled` / `cacheHit` 观测，不采信被测服务自报头。C1 的 `verify-manifest` 解析本地清单或不同 origin 的 `/.well-known/x402`，对清单声明的每个路径发真实 `GET`，从实际 402 响应的 `PAYMENT-REQUIRED` 生成观测；清单来源同 origin 时标 `unknown` 并退出码 3，不判通过。三套 runner 都不发付款、不读链。路径与验收方式见 [docs/CHECKS.md](docs/CHECKS.md)。
+C1 / C4 / C5 / C7 的判定逻辑都作为库函数提供（`checkManifestConsistency` / `checkSettlementOrder` / `checkReplayIdempotency` / `checkLivePayment`）。C4 / C5 / C6 的 `verify` / `verify-replay` / `verify-errors` 启动独立 mock 服务，从请求日志生成观测，不采信被测服务自报头。C1 的 `verify-manifest` 解析独立清单并对每个路径发真实 `GET`，从实际 402 响应生成观测；清单来源同 origin 时标 `unknown` 并退出码 3。这三套 runner 不付款、不读链。C7 的 `src/live/pay.ts` 是唯一会签名、提交付款并读链的 runner，且只在显式 `--pay` 时运行。路径与验收方式见 [docs/CHECKS.md](docs/CHECKS.md)。
 
 ## 3. 功能清单
 
@@ -77,13 +77,14 @@ C1 / C4 / C5 的判定逻辑都作为库函数提供（`checkManifestConsistency
 | C4 | 结算时序（无签名不转发、失败不结算、成功返收据） | 判定层 + sandbox 探针执行层已实现（`x402conf verify`，12 断言）；仅测内置合成卖家，无 live |
 | C5 | 重放与幂等（同签名 / 同键 / 换键绕过均不二次扣款） | 判定层 + sandbox 探针执行层已实现（`x402conf verify-replay`，14 断言）；仅测内置合成卖家，无 live |
 | C6 | facilitator 不可达 / 超时的错误语义矩阵 | 判定层 + sandbox 探针执行层已实现（`x402conf verify-errors`，13 断言）；`--policy 402\|5xx` 可配置期望语义；注入故障的 mock facilitator，无 live |
+| C7 | 显式 opt-in 实盘付款与结算证据 | 已实现（`x402conf check <url> --pay`，7 断言）：EIP-3009 签名、提交 `PAYMENT-SIGNATURE`、`PAYMENT-RESPONSE`、链上收据 + ERC-20 Transfer 核验；默认不启用，无 live 记录 |
 | C8 | `doctor` 环境自检 | 已实现（`x402conf doctor`，9 项）：链配置、RPC 可达与 chainId、资产字节码、可选配置；私钥只报是否配置，不硬编码未确证端点 |
 
 命令行能力：
 
 | 命令 | 作用 |
 |---|---|
-| `x402conf check <url>` | 对单条端点执行 C2，输出人类可读报告或 `--json` |
+| `x402conf check <url>` | 对单条端点执行 C2；显式 `--pay` 时追加 C7 实盘付款与链上收据核验（会真实花钱） |
 | `x402conf authorize [url]` | 对一份 `PAYMENT-SIGNATURE` 执行 C3；可在线取挑战，也可 `--challenge <path>` 全离线 |
 | `x402conf verify` | 对内置 sandbox 执行 C4 四探针；`--defect` 可注入 6 种缺陷做反证 |
 | `x402conf verify-replay` | 对内置 sandbox 执行 C5 三场景各两次尝试；`--defect` 可注入 7 种重放/幂等缺陷做反证 |
@@ -95,7 +96,7 @@ C1 / C4 / C5 的判定逻辑都作为库函数提供（`checkManifestConsistency
 
 报告格式：`--reporter terminal|json|junit`（默认 terminal，`--json` 是 json 别名）。JUnit 模式把 pass/fail/skip 映射为 `testcase` / `failure` / `skipped`，服务可控文本全部 XML 转义，退出码与另外两种格式一致。
 
-明确不做（Non-goals）：不实现 facilitator，不托管资金，不做 Web UI，不替代安全审计，不在 CI 中发送真实交易。
+明确不做（Non-goals）：不实现 facilitator，不托管资金，不做 Web UI，不替代安全审计。**默认不在 CI 中发送真实交易**；只有调用方显式加 `--pay` 并提供自己的私钥时才付款。
 
 ## 4. 环境要求
 
@@ -126,11 +127,11 @@ npx tsx src/cli.ts check http://localhost:8080/v1/echo
 | 变量 | 必填 | 说明 |
 |---|---|---|
 | `KITE_NETWORK` | 否 | `testnet`（默认）或 `mainnet` |
-| `KITE_RPC_URL` | 否 | `networks` 命令会把它显示为当前网络的 rpc 覆盖值；本版本**不**发起链上调用 |
-| `KITE_FACILITATOR_URL` | 否 | **预留**：本版本没有任何断言读取它，C4 才会用到 |
-| `KITE_ASSET_ADDRESS` | 否 | **预留**：本版本不参与资产一致性判断；C2 只校验挑战里的地址格式，C3 的 `verifyingContract` 取自挑战 |
-| `KITE_EXPECTED_PAY_TO` | 否 | 设置后 `c2.pay-to-match` 会比较收款地址 |
-| `KITE_PAYER_PRIVATE_KEY` | 否 | **预留字段**：`0.2.0` 中没有任何代码读取它，实盘模式（`--pay`）尚未实现 |
+| `KITE_RPC_URL` | 否 | `networks` 显示覆盖值；`doctor` 与 `check <url> --pay` 会用它做只读 RPC 调用 |
+| `KITE_FACILITATOR_URL` | 否 | 由 `doctor` 报告是否配置；付款时由目标服务调用自己的 facilitator，工具不直连 |
+| `KITE_ASSET_ADDRESS` | 否 | `doctor` 检查其是否有字节码；C2 只校验挑战里的地址格式，C3 / C7 的 `verifyingContract` 取自挑战 |
+| `KITE_EXPECTED_PAY_TO` | 否 | 设置后 `c2.pay-to-match` 比较收款地址；`--pay` 也会拒绝付给其它地址 |
+| `KITE_PAYER_PRIVATE_KEY` | 否 | 仅显式 `check <url> --pay` 时读取；缺键退出 3。值永不落盘、永不进报告 |
 
 `.env` 已在 `.gitignore` 中；仓库只提交 `.env.example`，不含任何真实密钥。
 

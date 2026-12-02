@@ -6,7 +6,7 @@
 
 | 命令 | 作用 | 状态 |
 |---|---|---|
-| `x402conf check <url>` | 对单条端点执行 C2 检查 | 已实现 |
+| `x402conf check <url>` | 对单条端点执行 C2 检查；显式加 `--pay` 后追加 C7 实盘付款与结算证据 | 已实现（默认 dry-run；`--pay` 会真实花钱） |
 | `x402conf authorize [url]` | 对一份 `PAYMENT-SIGNATURE` 载荷执行 C3 检查 | 已实现 |
 | `x402conf verify` | 对内置 sandbox 卖家执行 C4 四探针结算时序检查 | 已实现（仅 sandbox） |
 | `x402conf verify-replay` | 对内置 sandbox 卖家执行 C5 三场景重放/幂等检查 | 已实现（仅 sandbox） |
@@ -30,13 +30,17 @@ x402conf check <url> [options]
 | `--network <name>` | 取 `KITE_NETWORK`，否则 `testnet` | `mainnet` 或 `testnet` |
 | `--timeout <ms>` | `10000` | 单次请求超时 |
 | `--expected-pay-to <address>` | 取 `KITE_EXPECTED_PAY_TO` | 设置后比较挑战里的收款地址 |
+| `--pay` | `false` | **显式 opt-in 实盘付款**：签名、提交 `PAYMENT-SIGNATURE`、读收据并核验链上转账 |
+| `--no-chain-verify` | `false` | 跳过 `eth_getTransactionReceipt` 核验；报告明确写「未做链上核验」且退出码为 3 |
+| `--rpc-url <url>` | 取 `KITE_RPC_URL`，否则 testnet 内置端点 | 覆盖链上核验使用的 RPC；mainnet 未确证，必须显式提供 |
 | `--json` | `false` | 输出机器可读 JSON，便于 CI 解析 |
 
 行为约定：
 
-- 只发一次 `GET`，带 `Accept: application/json`；不签名、不发交易、不改动服务端状态。
-- 传输层失败（连不上、超时）**不**给出协议结论，直接退出码 3。
-- 报告里的 `SKIP` 永远不等于通过。
+- **不带 `--pay`**：只发一次 `GET`，带 `Accept: application/json`；不签名、不发交易、不改动服务端状态。
+- 带 `--pay`：在第一次 402 响应上复用同一份挑战；先跑 C2，C2 有 critical 失败就不签名不付款；报价歧义或本地 C3 自校验失败也不提交。只有全部前置通过才发第二次带签名的 `GET`。
+- 传输层失败（连不上、超时）**不**给出协议结论，直接退出码 3。提交付款时的传输失败同样退出 3，因为那意味着「没有请求到达服务」，不是卖家不合规。
+- 报告里的 `SKIP` 永远不等于通过；`--no-chain-verify` 或没有 RPC 时 `c7.chain` 是 skip，不能写成「已验证链上结算」。
 
 ### 人类可读输出
 
@@ -81,6 +85,47 @@ skipped checks were not evaluated; they are not evidence of success
 字段约定：`results[].status ∈ {pass, fail, skip}`，`results[].level ∈ {critical, warning}`。id 稳定，可用于 CI 里做白名单或趋势统计。`command` 与 `target` 在 `check` / `authorize` 两个命令间一致，`target` 是 URL 或 `challenge:<path>`。
 
 > `0.1.0` 的 `check` JSON 用 `url` 字段；`0.2.0` 起统一为 `target` 并新增 `command`。两个字段一次性替换，未保留旧名以避免同一份报告里出现两套键。
+
+### `check <url> --pay`（C7：显式 opt-in 实盘结算证据）
+
+```bash
+KITE_PAYER_PRIVATE_KEY=0x… x402conf check https://seller.example/v1/echo --pay --reporter json
+```
+
+这是本工具唯一会真实花钱的路径，必须显式传 `--pay` 且配置 `KITE_PAYER_PRIVATE_KEY`；缺键退出 3，**不会**静默退回 dry-run。私钥只从环境变量读，永不落盘、永不写进终端 / JSON / JUnit / 证据台账；报告里只出现付款地址（公开）与交易哈希。
+
+执行顺序：
+
+1. 复用第一次 402 响应跑 C2（10 条）。任一 critical 失败 → C7 的 `c7.mode` 失败，后续全部 skip，不签名。
+2. 从 `accepts` 里选一份**无歧义且可支付**的报价：网络、资产、收款方、金额、EIP-712 域、超时窗口逐项校验；金额 / 地址 / 网络别名冲突、unsafe JSON number、零金额一律拒绝。
+3. 用该私钥在本地签 EIP-3009 `TransferWithAuthorization`，`nonce` 为 32 字节随机值；提交前先跑一遍完整的 C3（14 条），任一条 critical 失败就不发送。
+4. 发第二次 `GET`，带 `PAYMENT-SIGNATURE` 头；目标是调用方给的 URL，不是挑战里 `resource.url` 自报的地址。
+5. 解析 2xx 响应里的 `PAYMENT-RESPONSE`，要求**显式 `success: true`** 与合法 32 字节 tx hash；只有 hash 没有成功标志，或 `success: "true"` 这类字符串，一律失败。
+6. 默认用已确证的 testnet RPC（或 `--rpc-url` / `KITE_RPC_URL`）先发 `eth_chainId` 确认 RPC 确实在所选 Kite 链上，再发 `eth_getTransactionReceipt`：收据 status 必须为 `0x1`，且日志中必须有一条资产合约上的 ERC-20 `Transfer`，其 `from` / `to` / `value` 与本次授权一致。只核对 status 不够——别人在同一笔交易里转账也会通过；只核对日志不够——另一条链上碰巧相同的转账也会通过。
+
+C7 输出 7 条 `c7.*` 断言，加在原有 10 条 C2 之后，共 17 条。JSON 报告多出 `live` 对象：
+
+```json
+{
+  "command": "check",
+  "results": [{ "id": "c7.chain", "status": "pass" }],
+  "live": {
+    "mode": "live",
+    "payer": "0x7099…",
+    "quote": { "network": "eip155:2368", "amount": "1000" },
+    "authorization": { "results": ["…14 条 C3…"] },
+    "submission": { "attempted": true, "status": 200 },
+    "paymentResponse": { "present": true, "decoded": true, "success": true, "txHash": "0x…" },
+    "chain": { "kind": "checked", "ok": true, "detail": "receipt status 0x1; matching Transfer log 0 in block 0x10" }
+  }
+}
+```
+
+`live.authorization.results` 只有 C3 的结论字段（摘要、地址、金额、nonce），不含原始签名或完整付款头。`c7.secrecy` 会在报告生成前扫描所有可输出字段，发现私钥 / 原始签名 / 完整头就判 critical 失败。
+
+退出码：链上核验失败、收据缺失、支付请求非 2xx 都是 conformance 结论（1）；缺私钥、参数非法、请求传输失败、runner 异常，以及**没有产出链上证据**（`--no-chain-verify`、无可用 RPC）都是运行时错误（3）。C7 以「拿到链上证据」为存在意义，`c7.chain` 为 skip 时不给 CI 一个 0。显式 `--no-chain-verify` 的报告只能说明「签名、提交、拿到收据」，不能称为「链上已验证」。
+
+> **警告**：`--pay` 使用你自己的私钥，在真实网络上产生真实扣款。先用无余额的测试键和本地合成服务验证命令，再决定是否对真实端点执行。本仓库当前**没有** live 记录，`--pay` 的存在不等于已经发生过真实结算。
 
 ## `authorize`
 
@@ -147,6 +192,8 @@ FAIL  c3.signature-recovery  signature recovers to the authorising payer
 ### JSON 输出
 
 在 `check` 的字段基础上多一个 `evaluatedAt`（实际用于窗口判定的 unix 秒），其余结构相同。
+
+退出码有一处 C3 专属规则：若存在 `level="critical"` 且 `status="skip"` 的断言（例如 ERC-6492 包裹签名导致三条签名断言未评估），且没有其它失败，命令退出 **3** 而不是 0。`skip` 表示「没有验证」，不是「验证通过」；CI 不应把未验证的载荷当成已通过。warning 级 skip 不影响结论。
 
 ## `verify`
 
@@ -376,10 +423,10 @@ testnet   2368      eip155:2368     true      https://rpc-testnet.gokite.ai/
 ```
 $ KITE_RPC_URL=https://rpc.example/rpc x402conf networks
 ...
-KITE_RPC_URL overrides rpc for testnet; it is not used for chain calls in 0.2.0
+KITE_RPC_URL overrides rpc for testnet; used by doctor and check --pay for read-only chain calls
 ```
 
-本版本不发起链上调用，所以这个覆盖值仅用于显示；不要把「填了 RPC」理解成「已经上链核验」。
+`doctor` 与 `check <url> --pay` 会用这个 RPC 发只读 JSON-RPC 请求（查 chainId、收据与资产字节码）；`networks` 本身只显示覆盖值，不要把「填了 RPC」理解成「已经上链核验」。
 
 ## `decode`
 
@@ -435,7 +482,7 @@ C8 环境自检：检查网络名、内置端点是否已确证、RPC 可达性�
 重要边界：
 
 - **不签名、不付款、不广播交易**；只发 `eth_chainId` 与 `eth_getCode` 两个只读 JSON-RPC 调用。
-- **私钥只报「已配置/未设置」**，值不出现在终端、JSON 或 JUnit 输出中；`--pay` 在本版本尚未实现。
+- **私钥只报「已配置/未设置」**，值不出现在终端、JSON 或 JUnit 输出中；真正读取私钥的是 `check <url> --pay`，`doctor` 本身不签名。
 - 未确证端点不硬编码：mainnet 的 RPC / 浏览器报 warning， supplied RPC 由调用方显式负责。
 - JSON-RPC 的 HTML 响应、`error` 对象、非安全整数 chainId、非法 hex 一律判为失败或 skip，**不会**被强转成看似合理的链号。
 
@@ -446,7 +493,7 @@ KITE_NETWORK=mainnet x402conf doctor --rpc-url <your-rpc> --reporter junit > x40
 
 ## 输出格式 `--reporter`
 
-五个产出判定结论的命令（`check` / `authorize` / `verify` / `verify-replay` / `verify-manifest`）都支持 `--reporter <terminal|json|junit>`，默认 `terminal`：
+所有产出判定结论的命令（`check` 含 `--pay` / `authorize` / `verify` / `verify-replay` / `verify-errors` / `verify-manifest` / `doctor`）都支持 `--reporter <terminal|json|junit>`，默认 `terminal`：
 
 | 值 | 输出 | 用途 |
 |---|---|---|
@@ -471,7 +518,7 @@ x402conf verify-manifest --manifest manifest.json --base-url https://api.example
 | `0` | 没有失败（可能包含 skip） | 通过 |
 | `1` | 存在 critical 失败 | 阻断 |
 | `2` | 只有 warning 失败 | 告警，不阻断 |
-| `3` | 运行时错误（配置非法、传输失败、无法解码、`verify` / `verify-replay` / `verify-manifest` 参数非法；`verify-manifest` 的清单解析失败、`source=unknown`、或只有 skip 没有 pass） | 重试一次后阻断 |
+| `3` | 运行时错误（配置非法、传输失败、无法解码、参数非法；`verify-manifest` 的清单解析失败 / `source=unknown` / 只有 skip；`authorize` 有 critical skip 且无其它失败；`--pay` 缺私钥、支付请求传输失败、无链上证据或 runner 异常） | 重试一次后阻断；`--pay` 缺私钥或无链上证据不要重试，先补配置 |
 
 ## CI 集成
 

@@ -17,7 +17,21 @@ const blankToUndefined = (value: unknown): unknown => {
   return trimmed.length === 0 ? undefined : trimmed;
 };
 
-const optionalUrl = z.preprocess(blankToUndefined, z.string().url().optional());
+const optionalUrl = z.preprocess(
+  blankToUndefined,
+  z
+    .string()
+    .url()
+    .refine((value) => {
+      try {
+        const protocol = new URL(value).protocol;
+        return protocol === "http:" || protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, { message: "must be an http(s) URL" })
+    .optional(),
+);
 const optionalAddress = z.preprocess(
   blankToUndefined,
   z

@@ -8,7 +8,7 @@
 |---|---|---|
 | C2：402 挑战结构（10 条断言） | ✅ 已实现 | 见 `docs/CHECKS.md` |
 | C3：授权可构造（14 条断言，EIP-712 域 + EIP-3009 恢复） | ✅ 已实现 | 见 `docs/CHECKS.md` |
-| CLI：`check` / `authorize` / `verify` / `verify-replay` / `verify-manifest` / `networks` / `decode` | ✅ 已实现 | `verify` / `verify-replay` 仅内置 sandbox；`verify-manifest` 是真实 HTTP 黑盒探针，见 `docs/CLI.md` |
+| CLI：`check`（含 `--pay`）/ `authorize` / `verify` / `verify-replay` / `verify-errors` / `verify-manifest` / `doctor` / `networks` / `decode` | ✅ 已实现 | `verify` / `verify-replay` / `verify-errors` 仅内置 sandbox；`verify-manifest` 是真实 HTTP 黑盒探针；`check --pay` 是唯一会真实扣款的路径，见 `docs/CLI.md` |
 | 配置校验（环境变量 + 地址格式） | ✅ 已实现 | 非法值启动即失败 |
 | JSON 输出（stdout） | ✅ 已实现 | `--json` / `--reporter json`，未写文件 |
 | JUnit XML 输出（stdout） | ✅ 已实现 | `--reporter junit`，五个判定命令共用；不含 sandbox 原始日志，证据以 `<system-out>` 声明与 JSON 报告互补 |
@@ -17,7 +17,7 @@
 | C5 重放与幂等（判定层 + sandbox runner） | ✅ 已实现 | `checkReplayIdempotency` 纯函数 14 断言；`x402conf verify-replay` 用独立 mock upstream / facilitator / cache 日志产生三场景观测。**只测内置合成卖家，不读链上 `authorizationState`** |
 | C6 facilitator 错误语义矩阵 + `verify-errors` | ✅ 已实现 | `src/checks/c6-facilitator-errors.ts` 13 断言 + 可控故障 facilitator；`--policy 402\|5xx` 可配置；**只测内置合成卖家与注入故障的 mock，不连真实 facilitator** |
 | `doctor` 环境自检 | ✅ 已实现 | `x402conf doctor` 检查 chainId / RPC / 资产字节码 / 配置；私钥只报是否设置；**只在提供 RPC URL 时探测链上事实** |
-| `--pay` 实盘模式 | ❌ 未实现 | 私钥变量已预留，当前版本**没有任何代码读取它** |
+| `--pay` 实盘模式（C7，7 条断言） | ✅ 已实现 | `check <url> --pay` 显式 opt-in；签 EIP-3009、提交 `PAYMENT-SIGNATURE`、读 `PAYMENT-RESPONSE`、默认核验 `eth_getTransactionReceipt` 与 ERC-20 `Transfer`。私钥只从环境变量读，报告不落任何机密。**本仓库仍无 live 记录** |
 | `probes/`（周期探测）、SARIF reporter | ❌ 未实现 | 仅规划，未落空壳代码；JUnit 已实现 |
 
 ## 模拟与真实的分界
@@ -35,6 +35,7 @@
 - 内置 mock facilitator 对任何 `/settle` 调用都返回 200：C4 检验的是**卖家是否在正确时点调用结算**，不是 facilitator 是否批准结算，也不检验交易是否上链。
 - `x402conf doctor` 只在拿到 RPC URL 时发 `eth_chainId` / `eth_getCode`：前者的十进制值必须等于所选网络的 chainId，后者只判断是否有字节码。它不查询余额、不调用 facilitator、不签名、不广播。mainnet 的 RPC / 浏览器地址在本构建中未确证，`doctor` 报 warning 而不是填入猜测值；可通过 `KITE_RPC_URL` 或 `--rpc-url` 显式提供。私钥是否存在只以布尔量报告，值永不写入 JSON / JUnit / 终端输出。
 - C6 的故障是**注入**的：mock facilitator 对不可达场景直接断开 socket，对超时场景延迟到卖家超时之后。真实 facilitator 的故障模式（部分响应、错误码语义、重试）不在 C6 覆盖内；`--policy` 由调用方声明期望，工具不判断 402 与 5xx 哪种"更正确"。
+- `check <url> --pay` 确实会读取 `KITE_PAYER_PRIVATE_KEY`、本地签名并向目标 URL 提交，也会在默认配置下读链上收据；它是本工具唯一可能花费真实资金的路径。但 C7 通过只表示**这一次**请求的签名、收据与链上转账一致；它不验证卖家是否交付内容、facilitator 是否可信、代币是否真的实现了 EIP-3009、nonce 是否此前已被消费，也不做任何安全审计。`--no-chain-verify` 或无 RPC 时 `c7.chain` 是 skip，报告绝不把它写成「链上已验证」。
 - 目前**没有**任何真实链上结算记录。若后续产生，必须写入 `docs/EVIDENCE.md` 并附可点开的交易链接；在此之前，任何「已验证真实结算」的说法都不成立。`verify` / `verify-replay` 通过只意味着「在 sandbox 观测下时序或重放防护正确」，不意味着被测对象是真实服务、也不意味着观测来自真实结算。
 
 ## 未确证的信息
@@ -65,13 +66,13 @@
 
 ## 明确不做
 
-1. **不发交易、不托管资金**：`check` 与 `verify-manifest` 只发 GET，`authorize` 只离线验签，`verify` / `verify-replay` 只与本地 mock 通信。没有任何命令会广播付款或结算交易。
+1. **不托管资金、不代管私钥**：默认 `check` 与 `verify-manifest` 只发 GET，`authorize` 只离线验签，`verify` / `verify-replay` / `verify-errors` 只与本地 mock 通信。唯一例外是显式 `check <url> --pay`：它用调用方自己提供的私钥签一次 EIP-3009 授权并提交给目标服务；工具不替用户保管资金，也不代签任何未经显式请求的操作。C7 不直接向链广播交易——广播仍由目标服务的 facilitator 完成。
 2. **不做安全审计**：本工具判断「协议一致性」，不判断合约是否安全、经济模型是否合理。
 3. **不判断服务真实性**：能返回合规 402 不意味着服务真的提供内容、也不意味着收款方诚实；C1 也不验证清单是否真由该卖家发布。
 4. **不做界面**：本期是 CLI 工具；`probes/` 若将来需要看板另立项目。
-5. **C3 不查链上事实**：`nonce` 是否已用、余额是否够、代币是否支持 EIP-3009、挑战的 `extra.name/version` 是否与链上 `name()`/`version()` 一致——这四项都需要 RPC，留给 C4/C5 的实盘范围。C3 的结论边界是「载荷与挑战自洽」。
-6. **判定层不采集观测**：`checkSettlementOrder` / `checkReplayIdempotency` / `checkManifestConsistency` 都是纯函数，只消费调用方注入的输入。C4 / C5 的采集由 `src/probes/settlement-order.ts` 与 `src/probes/replay.ts` 完成，C1 由 `src/probes/manifest.ts` 完成；前两者只针对内置 sandbox，第三者只做真实 HTTP 黑盒探针。接入真实 facilitator、真实缓存或链上遥测仍未实现，不会因为有了 runner 就获得这些能力。
-7. **C5 不验证 nonce 的链上状态**：它只判定三次重复提交（同签名换键、同键重试、同 nonce 重签）的两尝试观测是否合规。`settled` / `upstreamCalled` / `cacheHit` 都由 runner 注入；服务端自报这些值会使结论可被伪造，观测源可信度不在判定层能力内。链上 `authorizationState` 的核验属未来 live 模式。
+5. **C3 不查链上事实**：`nonce` 是否已用、余额是否够、代币是否支持 EIP-3009、挑战的 `extra.name/version` 是否与链上 `name()`/`version()` 一致——这四项都需要 RPC。C7 只补上「交易收据 status 与 Transfer 日志是否与本次授权一致」；前四项仍未核验。C3 的结论边界始终是「载荷与挑战自洽」。
+6. **判定层不采集观测**：`checkSettlementOrder` / `checkReplayIdempotency` / `checkManifestConsistency` / `checkLivePayment` 都是纯函数，只消费调用方注入的输入。C4 / C5 的采集由 `src/probes/settlement-order.ts` 与 `src/probes/replay.ts` 完成，C1 由 `src/probes/manifest.ts` 完成，C7 由 `src/live/pay.ts` 完成；前两者只针对内置 sandbox，第三者只做真实 HTTP 黑盒探针。接入真实 facilitator 与真实缓存遥测仍未实现，不会因为有了 runner 就获得这些能力。
+7. **C5 不验证 nonce 的链上状态**：它只判定三次重复提交（同签名换键、同键重试、同 nonce 重签）的两尝试观测是否合规。`settled` / `upstreamCalled` / `cacheHit` 都由 runner 注入；服务端自报这些值会使结论可被伪造，观测源可信度不在判定层能力内。C7 虽然会读链上收据，但没有调用 `authorizationState(from, nonce)`，因此不能证明这个 nonce 此前未被消费。
 8. **不替代 explorer**：目录、协议演示、只读诊断由 `kite-x402-explorer` 负责；本项目只做判定。
 
 ## 来源与原创性

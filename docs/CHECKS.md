@@ -12,6 +12,7 @@
 | **C4** | **结算时序（无签名不转发、上游失败不结算、成功返收据）** | **12** | **已实现** | W2 ✅ |
 | **C5** | **重放与幂等（同签名 / 同键 / 换键绕过）** | **14** | **已实现** | **W3 ✅** |
 | **C6** | **facilitator 不可达 / 超时的错误语义矩阵** | **13** | **已实现（判定层 + 可控故障 sandbox runner）** | **P1 ✅** |
+| **C7** | **显式 opt-in 实盘付款与结算证据** | **7** | **已实现（判定层 + 可注入 fetcher 的 live runner）** | **W4 ✅** |
 | **C8** | **`doctor` 环境自检** | **9** | **已实现（RPC 探针可注入 fetcher）** | **P1 / W4 ✅** |
 
 ## C1 · 清单一致性
@@ -521,7 +522,84 @@ doctor 回答的是「这台机器是否具备运行 Kite 检查的条件」，�
 - 只读探针：`eth_chainId` 的十进制值必须等于所选网络 chainId；`eth_getCode` 只判断资产地址是否有字节码。不查询余额、不调用 facilitator、不签名、不广播。
 - fail-closed：RPC 返回 HTML、JSON-RPC `error`、非安全整数 chainId、非法 hex 一律判失败或 skip，不猜测链号。RPC 不可达时 `chain-id` 为 skip 而非 pass。
 - 未确证端点不硬编码：mainnet 的 RPC / 浏览器在本构建中为 `null`，`c8.endpoints-verified` 报 warning；显式提供 `KITE_RPC_URL` 或 `--rpc-url` 后才会探测。
-- 私钥只报「已配置 / 未设置」，`private-key-configured` 恒为 skip（因为 `--pay` 未实现），值不进入终端、JSON 或 JUnit 输出。
+- 私钥只报「已配置 / 未设置」，`private-key-configured` 恒为 skip（配置存在性不是支付能力证明；真正读取私钥的是 C7 的 `--pay`），值不进入终端、JSON 或 JUnit 输出。
+
+## C7 · 显式 opt-in 实盘付款与结算证据
+
+C1–C6 都不花钱。C7 回答最后一个问题：**这份 402 挑战真的付出去了吗，链上真的发生了对应转账吗**。它只在显式传入 `--pay` 且配置了 `KITE_PAYER_PRIVATE_KEY` 时执行；没有 `--pay` 时 `check` 的行为与以前完全相同（只读 C2，不签名、不提交）。
+
+判定层 `src/checks/c7-live-payment.ts` 仍是纯函数：它不读环境变量、不 fetch、不碰私钥，只消费 runner 注入的输入。`src/live/pay.ts` 负责取挑战、构造并本地校验 EIP-3009 授权、提交 `PAYMENT-SIGNATURE`、解析 `PAYMENT-RESPONSE`，以及可选链上核验；HTTP / JSON-RPC fetcher 与 nonce / 时钟均可注入，测试因此不访问外网。
+
+### 输入契约
+
+```ts
+interface LivePaymentInput {
+  readonly preflight: readonly string[];          // C2 的 critical 失败等阻断理由
+  readonly keyConfigured: boolean;                // 只传布尔，不传值
+  readonly quoteProblems: readonly string[];      // 报价不可支付的具体理由
+  readonly authorization: {
+    readonly results: readonly CheckResult[];      // 本地 C3 自校验结果
+    readonly error?: string;
+  };
+  readonly submission: {
+    readonly attempted: boolean;
+    readonly status: number | null;
+    readonly error?: string;
+  };
+  readonly paymentResponse: {
+    readonly present: boolean;
+    readonly decoded: boolean;
+    readonly success: boolean;
+    readonly txHash: string | null;
+    readonly error?: string;
+  };
+  readonly chain:
+    | { readonly kind: "disabled" | "no-rpc"; readonly detail: string }
+    | { readonly kind: "checked"; readonly ok: boolean; readonly detail: string };
+  readonly secrecy: { readonly leakedFields: readonly string[] };
+}
+```
+
+### 断言表（7 条）
+
+| id | 断言 | 级别 | 失败对应的亏损场景 |
+|---|---|---|---|
+| `c7.mode` | 显式 `--pay`、私钥已配置、且前置 C2 没有 critical 失败 | critical | 参数错误或报价本身非法就付款；把调用方配置错误当成卖家不合规 |
+| `c7.quote` | 挑战产出唯一、可支付的报价（网络 / 资产 / 收款方 / 金额 / 域 / 超时窗口均自洽） | critical | 按歧义报价签名，付到另一个地址、另一条链或另一个金额 |
+| `c7.authorization` | 本地构造的载荷通过全部 **critical** C3 断言后才允许提交；结果为空、全 skip 或自校验抛错都不算通过 | critical | 明知签名会失败仍发出去，或把未验证的载荷（如 ERC-6492 包裹签名）当成已付款证据 |
+| `c7.submission` | 带 `PAYMENT-SIGNATURE` 的请求确实发出且返回 2xx | critical | 402 / 5xx 被当成「已付款」，付费内容没拿到 |
+| `c7.receipt` | `PAYMENT-RESPONSE` 解码成功、**显式 `success: true`**、且含合法 32 字节 tx hash | critical | 卖家自报「已结算」但没有任何可核验交易；只给 hash 不给成功标志同样不算证据 |
+| `c7.chain` | 链上收据 status 成功，且日志中存在资产合约上与付款人 / 收款人 / 金额一致的 ERC-20 `Transfer` | critical | 收据 hash 指向失败交易、其它人的转账或金额不符的交易；没有 RPC 时只能 skip，不算通过 |
+| `c7.secrecy` | 私钥、原始签名与完整付款头不进入终端 / JSON / JUnit 报告 | critical | 报告被贴到 issue 或 CI 日志后，授权被他人重放 |
+
+### 级联与 skip 规则
+
+1. `preflight` 非空或 `keyConfigured=false` → `c7.mode` 失败，其余六条全部 skip；runner 不提交任何请求。
+2. `quoteProblems` 非空 → `c7.quote` 失败，`authorization` / `submission` / `receipt` / `chain` skip；`secrecy` 仍照常判定。
+3. C3 自校验有 critical 失败、结果为空 / 全 skip、或 runner 构造与自校验抛错 → `c7.authorization` 失败，后续提交 / 收据 / 链上 skip。warning 级失败不阻断，但 critical 断言必须至少有一条且全部 pass。
+4. 提交失败或非 2xx → `c7.submission` 失败，收据与链上 skip。
+5. 收据不可解码 / 没有显式 `success: true` / `success=false` / tx hash 非法 → `c7.receipt` 失败，链上 skip。
+6. `chain.kind !== "checked"` → `c7.chain` skip，并写明是调用方关闭核验还是没有可用 RPC。**skip 永远不是 pass**：没有链上核验的报告不能称为「已验证链上结算」，CLI 在没有其它 conformance 失败时退出 3 而不是 0。
+7. `secrecy.leakedFields` 非空 → `c7.secrecy` 失败。当前实现是**检测并判 fail**，不是自动 redaction；正常数据流的终端 / JSON / JUnit 报告不会写入私钥、原始签名或完整付款头。
+
+### 报价构造的严格度
+
+- 只读 `accepts` 中的选项；`scheme` 必须是 `exact`；`network` 经 `matchNetwork` 与 `chainIdFromNetworkField` 双重归一并必须等于 `--network`。
+- 金额 / 资产 / 收款方使用与 C2 / C3 相同的别名表；别名冲突、unsafe JSON number、零金额、非十进制、越界 uint256 一律拒绝。
+- 收款方若配置了 `KITE_EXPECTED_PAY_TO` / `--expected-pay-to`，必须与报价按地址等价比较；不一致拒绝付款。
+- `extra.name` / `extra.version` 必须存在且非空；`maxTimeoutSeconds` 必须是正整数且不小于 6 秒（低于参考 facilitator 的最小剩余有效期，签出来也会被拒）。
+- `validAfter = 0`，`validBefore = now + maxTimeoutSeconds`；nonce 为注入工厂产生的 32 字节，默认来自 `crypto.getRandomValues`。
+- 提交的目标是调用方给的 URL，**不是**挑战里 `resource.url` 自报的地址：后者可能过期或指向攻击者控制的主机。
+
+### 链上核验
+
+链上核验先发 `eth_chainId`，返回值必须是合法 hex 且十进制等于 `--network` 对应的 Kite chainId；错链、RPC error、非 hex 全部 fail-closed。然后 `eth_getTransactionReceipt(txHash)` 的响应按 C8 同样的严格边界校验：HTTP 非 2xx、非 JSON、JSON-RPC `error`、缺 `result`、非法结构全部 fail-closed。收据必须 `status ∈ {"0x1","0x01"}` 且 `logs` 为数组；再从日志中找一条同时满足「`address` 等于报价资产」「`topics[0]` 为 ERC-20 `Transfer(address,address,uint256)` 主题」「`topics[1]` / `topics[2]` 的后 20 字节分别等于付款人与收款人」「`data` 等于授权金额」的记录。只核对 `status` 而不核对日志，会把「同一笔交易里别人转了一笔钱」误当成自己付过款；只核对日志而不核对 RPC 的 chainId，会把「另一条链上碰巧相同的转账」误当成 Kite 上的结算。
+
+testnet 有内置已确证 RPC，默认开启链上核验；mainnet 无内置端点，未给 `KITE_RPC_URL` / `--rpc-url` 时 `c7.chain` skip。`--no-chain-verify` 可显式关闭，但报告会明确标注「没有链上核验，不构成已验证结算」。
+
+### 明确不检查的东西
+
+私钥余额、nonce 是否已在链上被消费、facilitator 是否可信、代币合约是否真的实现了 EIP-3009、卖家拿到钱后是否交付内容——这些超出 C7 的证据边界。C7 通过只表示：这次请求确实签了、提交了、拿到收据，并且（若开启链上核验）链上确实有一笔与授权一致的转账。它不替代安全审计，也不证明服务诚实。
 
 ## 待确认项（写在明面上，不猜）
 

@@ -10,7 +10,7 @@ npm run build      # 产出 dist/
 npm run check      # 上面三步串起来，提交前必跑
 ```
 
-当前基线：**17 个测试文件 / 367 个用例全绿**（`typecheck` 无输出即通过）。其中 C1 判定层 31 个、C2 挑战结构 28 个（含安全字段别名冲突与地址大小写等价）、C3 授权 54 个（含安全字段别名冲突、`chain` 别名、CAIP-2/裸链号等价与多选项隔离）、C4 判定层 25 个、C5 判定层 34 个、C4 sandbox runner 与 CLI 契约 19 个、C5 sandbox runner 与 CLI 契约 21 个、C1 清单解析 / HTTP 探针 runner 与 CLI 契约 38 个、CLI 用法错误退出码与参数校验 7 个、JUnit reporter 20 个、C6 判定层 23 个、C6 runner 与 CLI 契约 12 个、C8 判定层 11 个、C8 RPC 探针 11 个、EIP-712 16 个、网络 9 个、wire 8 个。
+当前基线：**19 个测试文件 / 418 个用例全绿**（`typecheck` 无输出即通过）。其中 C1 判定层 31 个、C2 挑战结构 28 个、C3 授权 54 个、C4 判定层 25 个、C5 判定层 34 个、C4 sandbox runner 与 CLI 契约 19 个、C5 sandbox runner 与 CLI 契约 21 个、C1 清单解析 / HTTP 探针 runner 与 CLI 契约 38 个、CLI 用法错误退出码与参数校验 7 个、JUnit reporter 20 个、C6 判定层 23 个、C6 runner 与 CLI 契约 12 个、C8 判定层 11 个、C8 RPC 探针 11 个、**C7 判定层 21 个、C7 runner 与 `--pay` CLI 契约 30 个**、EIP-712 16 个、网络 9 个、wire 8 个。
 
 ## 覆盖场景
 
@@ -29,10 +29,12 @@ npm run check      # 上面三步串起来，提交前必跑
 | `test/facilitator-errors-runner.test.ts`（12） | 真实 HTTP 四场景 × 两策略，良性 13/13；观测只来自 mock 日志；`forward-on-verify-error` / `settle-on-error` / `wrong-status` 三种缺陷精确失败对应断言；参数 fail-closed；CLI JSON / 退出码 / JUnit |
 | `test/c8-doctor.test.ts`（11） | 测试网通过、mainnet 端点标 warning；无 RPC / RPC 不可达 / 非法 chainId 的 fail-closed 与 skip 级联；资产字节码有/无/未配置；私钥值不进入任何 detail；可选项不误报 pass |
 | `test/doctor-runner.test.ts`（11） | 注入 fetcher 验证 JSON-RPC 解析与 eth_getCode 参数；RPC error / HTML / HTTP 失败 / 非安全整数 chainId 全部拒绝；缺 RPC 不发请求；URL 覆盖不改配置；超时 fail-closed |
+| `test/c7-live-payment.test.ts`（21） | 正例 7/0/0；C2 critical / 缺键阻断且后续 skip；歧义报价 / C3 失败 / 非 2xx / 缺收据 / success=false / 非法 txHash 的级联失败；链上失败为 critical；disabled / no-rpc 只 skip；密钥泄漏 fail；警告级 C3 不阻断；**空 / 全 skip / 关键 skip 的 C3 结果不放行**；非法输入抛错 |
+| `test/pay-runner.test.ts`（30） | 报价解析正例、金额别名冲突、unsafe number、零金额 / 错链 / 短超时 / 错收款方、多选项中挑干净项；本地 C3 自校验 14/14；`PAYMENT-RESPONSE` 嵌套 txHash、缺 success 标志与失败形态；链上收据的 Transfer 四项匹配与 status / RPC error fail-closed；端到端注入 fetcher 的良性、无链核验、构造失败、C3 抛错、二次 402、传输失败、preflight 阻断、机密不落报告；CLI `--pay` 缺键 exit 3、本地回环良性 exit 0、`--no-chain-verify` exit 3、`KITE_RPC_URL` 生效、错链 RPC、非 http RPC URL、`authorize` critical skip 的 exit 3、负对照 exit 1 |
 | `test/junit-report.test.ts`（20） | 五个 XML 实体与 XML 1.0 非法控制字符转义；恶意 detail 不能注入假 testcase；target / notes 转义；pass/fail/skip 三种元素映射、warning 不降级为 skip；计数一致；空报告与 time 属性边界；CLI `--reporter junit` 良性 12/0 exit 0、缺陷 1 failure exit 0→1、未知 reporter / 与 `--json` 冲突 exit 3 且无报告、`--json` 别名仍工作、notes 进 `system-out` |
 | `test/manifest-runner.test.ts`（38） | JSON / YAML / YAML BOM 清单解析；JSON number 与 YAML 裸数字金额拒绝；前导零与路径逃逸 / fragment / network-path reference 拒绝；UTF-8 BOM、行尾注释、无缩进序列接受；注入 fetcher 做真实 402 响应 → `ObservedEntry` 生成；network 从支付选项读取而非顶层冲突值；**金额/payTo/asset/network 别名冲突 → runner 错误、同值别名、地址大小写与 CAIP-2/裸链号等价放行**；unsafe number 诊断；非 402 / 无头响应的占位值触发 `c1.challenge-shape` 失败与级联 skip；头存在但不可解码 → runner 错误；来源判定（`static-file` / `well-known` / `unknown`）；**loopback 八种写法归一化为同机、三类不同 origin 不误判**；CLI 位置参数拒绝、来源互斥、parse failure 与全 skip 退出码 3 |
 
-**未覆盖**：外部网络请求、真实 facilitator、真实链上结算。C3 的签名是测试内用固定私钥真实生成的（不是桩），但**没有**向任何链接广播；`examples/mock-payer.ts` 也一样，只做本地 EIP-712 计算。C4 / C5 runner 确实通过 HTTP 调用了 mock upstream / facilitator / cache，但被测卖家是仓库内置的合成实现（见 `src/sandbox/seller.ts` 与 `src/sandbox/replay-seller.ts`）。C1 runner 的探针在测试里通过注入 fetcher 构造响应，不访问外部网络；手工对本机合成卖家发真实 HTTP 的演示见 `docs/EVIDENCE.md`，它仍不付款、不结算。真实结算、链上收据核验与接真实服务的观测采集均未实现，见 `docs/CHECKS.md` 与 `docs/LIMITATIONS.md`。
+**未覆盖**：真实 Kite 网络上的结算、真实 facilitator、真实资金。`--pay` 的自动化测试确实走了签名 → 提交 → 收据 → 链上核验的完整代码路径，但 HTTP 与 JSON-RPC 全部用注入 fetcher 或 `127.0.0.1` 临时端口的合成服务，私钥是公开的 Hardhat 测试键（零余额），tx hash 与区块号来自 mock RPC；测试不访问外网。链上收据核验的**逻辑**被覆盖（status、Transfer 四项、RPC error 全部 fail-closed），但没有被真实链上交易验证过。手工对本机合成卖家发真实 HTTP 的演示见 `docs/EVIDENCE.md`；那仍不是 live 记录。
 
 **非假绿验证**：在临时副本上做变异测试（改动后跑同一套测试，不碰工作树）——移除 C5 矛盾规范化、移除 seller 重放守卫、恢复 facilitator 单一合法签名、关闭 CLI 位置参数拒绝、去掉矛盾注入、把场景状态改回全局共享，每种变异都有对应测试变红，恢复后全绿。其中「场景状态改回全局共享」来自独立复审发现的真实缺陷：原实现的三场景共用一份签名集合，正确性依赖 `SCENARIO_PLAN` 的顺序，调换顺序会让后续场景的首次尝试被误判为重放并返回 402；现按场景隔离并有顺序独立性回归测试。C1 runner 另有两项变异反证：临时移除清单路径的 `//` / `/\` 逃逸防护，或移除 `c1.challenge-shape` 失败后的级联 skip，同一套测试中 2 个用例变红，恢复后全绿。前者对应「路径逃逸 base origin 造成假 12/12 PASS 并可能打到外部主机」，后者对应「占位值造成误导性 mismatch 或空洞通过」。
 
@@ -52,6 +54,8 @@ C4 自审另确认一个 fail-open：C5 已把 `/settle?...` 当真实结算，C
 JUnit reporter 的非假绿验证：把 `emit()` 改成「只要 reporter=junit 就返回 0」，`a real defect reports one failure and still exits 1` 立即变红（期望 1 实得 0），恢复后 20/20。输出另用 Python `xml.etree.ElementTree` 实际解析：良性 `tests=12 failures=0 cases=12` exit 0，`bad-receipt` `failures=1` 且 `<failure type=critical>` exit 1。测试从 290 增至 310（新增 `test/junit-report.test.ts` 20 个）。
 
 C6 / C8 的非假绿验证：① 把 C6 判定层的 `no-forward` 分支改成恒假 → 判定层与 runner 共 4 个用例变红，恢复后 35/35；② 把 C8 的私钥项改成把值写进 detail → `a private key is never written into any result detail` 变红，恢复后 22/22。测试 310→367（C6 35 个、C8 22 个）。C8 的 RPC 探针全部注入 fetcher，测试不访问外网；CLI 实测不可达 RPC 返回 exit 1、`chain-id` skip，非法地址 `--asset-address` 返回 exit 3。
+
+C7 的非假绿验证（在仓库外的临时副本上改一处、跑同一套测试、不动工作树）：① 把 `withSecrecy` 改成恒 pass → 2 个用例变红；② 把链上失败分支改成恒 pass → 1 红；③ 去掉 tx hash 格式正则 → 1 红；④ 去掉报价金额别名冲突检查 → 2 红；⑤ 跳过链上 `Transfer` 日志匹配 → 1 红；⑥ 去掉 CLI `--pay` 缺私钥前置校验 → 1 红。六项分别只改一个防护点，恢复后全绿。两轮独立复审又发现并修复八个真实缺口（空 / 全 skip C3 放行、缺显式 success 标志、C3 抛错仍提交、忽略 `KITE_RPC_URL`、链上 skip 仍 exit 0、RPC chainId 未校验、`authorize` critical skip 仍 exit 0、非 http RPC URL 未前置校验），每项也做变异反证：恢复空 C3 放行 → 1 红、恢复无 success 标志放行 → 1 红、恢复忽略 `KITE_RPC_URL` → 1 红、恢复链上 skip 仍 exit 0 → 1 红、去掉 RPC chainId 校验 → 1 红、恢复 `authorize` critical skip 仍 exit 0 → 1 红、去掉非 http RPC URL 前置校验 → 1 红。十三项变异全部只改一个防护点，恢复后 418/418 全绿。测试 367→418（C7 判定层 21 个、runner 与 CLI 30 个）。
 
 修复 A 的独立复审又发现一个由修复引入的**误判回归**：runner 原只用 `pickPaymentOption` 取挑战的第一个 `accepts`，一个真正多链的服务（挑战同时广告 2368 + 2366）只会产出 2368 一条观测，反向检查于是把 2366 当成「从未观测的虚假链」误判 critical fail。现 runner 改为对**每个 `accepts` 选项**各产出一条观测（每个 option 独立做别名冲突与 unsafe number 检查），非法多链声明仍被反向检查抓到，合法多链不再误判。变异反证：把 runner 改回只取首选项 →「observes every advertised option」用例变红，恢复后全绿。
 

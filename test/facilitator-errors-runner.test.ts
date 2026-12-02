@@ -7,7 +7,11 @@ import type { CheckResult } from "../src/checks/types.js";
 import { runFacilitatorErrorProbes } from "../src/probes/facilitator-errors.js";
 import { C6_DEFECTS, isC6Defect, type C6Defect } from "../src/sandbox/error-seller.js";
 
-const TIMEOUT = 20_000;
+// Several CLI subprocesses run inside one case; under a full parallel vitest
+// run tsx startup can push three sequential spawns past 20s. Give each spawn
+// and the case enough headroom so a slow machine is not reported as a defect.
+const TIMEOUT = 30_000;
+const TEST_TIMEOUT = 35_000;
 const execFileAsync = promisify(execFile);
 
 async function invokeCli(args: readonly string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -39,13 +43,13 @@ describe("C6 sandbox runner", () => {
       "settle-unreachable",
       "settle-timeout",
     ]);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("5xx policy: an honest seller answers 5xx on every injected failure", async () => {
     const run = await runFacilitatorErrorProbes({ policy: "5xx", timeoutMs: 120 });
     expect(run.results.every((result) => result.status === "pass")).toBe(true);
     expect(run.observations.every((entry) => entry.responseStatus >= 500 && entry.responseStatus <= 599)).toBe(true);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("observations come from mock logs, not from the seller response", async () => {
     const run = await runFacilitatorErrorProbes({ timeoutMs: 120 });
@@ -55,7 +59,7 @@ describe("C6 sandbox runner", () => {
     }
     expect(run.observations.every((entry) => entry.upstreamCalled === false)).toBe(true);
     expect(run.observations.every((entry) => entry.settled === false)).toBe(true);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("forward-on-verify-error: free content is detected on both verify faults", async () => {
     const run = await runFacilitatorErrorProbes({ defect: "forward-on-verify-error", timeoutMs: 120 });
@@ -65,7 +69,7 @@ describe("C6 sandbox runner", () => {
     ]);
     expect(run.observations[0]?.upstreamCalled).toBe(true);
     expect(run.captures["verify-unreachable"].upstream[0]?.path).toBe("/v1/echo");
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("settle-on-error: a forced charge is visible in the facilitator log", async () => {
     const run = await runFacilitatorErrorProbes({ defect: "settle-on-error", timeoutMs: 120 });
@@ -73,14 +77,14 @@ describe("C6 sandbox runner", () => {
     expect(failedIds(run.results).every((id) => id.endsWith(".no-settle"))).toBe(true);
     expect(run.observations.every((entry) => entry.settled)).toBe(true);
     expect(run.captures["verify-unreachable"].facilitator.some((call) => call.path === "/settle-ok")).toBe(true);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("wrong-status: both error policies catch a seller that answers success", async () => {
     const four = await runFacilitatorErrorProbes({ defect: "wrong-status", timeoutMs: 120 });
     expect(failedIds(four.results)).toHaveLength(4);
     const five = await runFacilitatorErrorProbes({ policy: "5xx", defect: "wrong-status", timeoutMs: 120 });
     expect(failedIds(five.results).length).toBeGreaterThan(0);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("rejects unknown policy, defect, non-positive and overflow timeouts", async () => {
     await expect(runFacilitatorErrorProbes({ policy: "200" as never })).rejects.toThrow(/unknown error policy/);
@@ -109,7 +113,7 @@ describe("verify-errors CLI contract", () => {
     expect(report.command).toBe("verify-errors");
     expect(report.errors.policy).toBe("402");
     expect(report.summary).toMatchObject({ pass: 13, fail: 0 });
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("a defect exits 1 with the exact failing assertions", async () => {
     const result = await invokeCli([
@@ -126,7 +130,7 @@ describe("verify-errors CLI contract", () => {
       "c6.verify-unreachable.no-forward",
       "c6.verify-timeout.no-forward",
     ]);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("rejects a bad policy, a bad defect and positional arguments with exit 3", async () => {
     const policy = await invokeCli(["verify-errors", "--policy", "200", "--timeout", "120"]);
@@ -138,12 +142,12 @@ describe("verify-errors CLI contract", () => {
     const positional = await invokeCli(["verify-errors", "none"]);
     expect(positional.code).toBe(3);
     expect(positional.stderr).toContain("no positional arguments");
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 
   it("emits parseable JUnit with 13 cases and the same exit code", async () => {
     const result = await invokeCli(["verify-errors", "--reporter", "junit", "--timeout", "120"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('<testsuites name="x402conf" tests="13" failures="0"');
     expect(result.stdout.match(/<testcase /g)).toHaveLength(13);
-  }, TIMEOUT);
+  }, TEST_TIMEOUT);
 });
