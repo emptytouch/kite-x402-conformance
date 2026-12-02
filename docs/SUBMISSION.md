@@ -8,11 +8,11 @@
 |---|---|
 | 仓库链接 | `https://github.com/emptytouch/kite-x402-conformance` |
 | 许可证 | Apache-2.0 |
-| 当前版本 | `0.2.0`（`85061d1`）；其后的 C1 / C4 / C5 判定层与 C4 sandbox runner（`1a61cfc`）已提交，C5 sandbox runner 与 C1 清单解析 + HTTP 探针 runner 为 Unreleased，见 `CHANGELOG.md` |
+| 当前版本 | `0.2.0`（`85061d1` 发布版本）；HEAD 为 `418c132`，其后的 C5 runner / C1 runner / 加固与 fail-open 修复在 `CHANGELOG.md` 的 `[Unreleased]` 中，尚未发版 |
 | 仓库创建 / 首次公开日期 | `2026-11-16`（GitHub created_at `2026-11-16T14:52:24Z`；首个 commit `a2e067b` 同日） |
-| 本期 authored commit | `a2e067b`、`85061d1`、`1a270e5`、`fcfce4d`、`6f37c24`、`12be087`、`1a61cfc`；C5 sandbox runner 与 C1 runner 尚未 commit，见 Unreleased |
+| 本期 authored commit | 共 12 个，全部作者 `emptytouch <21985668+emptytouch@users.noreply.github.com>`，无其他贡献者 |
 
-已提交的七个 commit（按时间正序）：
+已提交的十二个 commit（按时间正序）：
 
 ```text
 a2e067b feat: initial C2 conformance checker with CLI, tests and docs
@@ -22,6 +22,11 @@ fcfce4d feat: add C4 settlement order verdict layer
 6f37c24 feat: add C5 replay and idempotency verdict layer
 12be087 feat(c1): add manifest consistency verdict layer
 1a61cfc feat(c4): add sandbox probe runner and verify CLI
+c904acd feat(c5): add replay sandbox runner and verify-replay CLI
+b1ddf3d feat(c1): add manifest parser and real HTTP 402 probe runner
+2c42c2c fix: harden conformance checks against ambiguous and mutable inputs
+e5880f6 fix: align CLI usage exits and harden alias comparisons
+418c132 fix: close three fail-open paths across C1/C4/C5 runners
 ```
 
 ## 2. 本期变更
@@ -32,8 +37,10 @@ fcfce4d feat: add C4 settlement order verdict layer
 | C3：授权可构造检查 | 把「挑战写对了」与「客户签出的付款能自洽结算」分开判定；实现 14 条断言、手写 EIP-712/EIP-3009 编码、`authorize` 命令、离线抓包重放、公开测试私钥签名示例与失败归因。原因是金额/链/域绑错在真机上表现为收不到钱，但只靠 402 结构看不出来。 | `85061d1` |
 | 对抗性审查加固 | 对构造输入实测复现并修复 ERC-6492 fail-open、JSON number 被 `JSON.parse` 改写、多选项报价误判、网络绑定缺失、`Object.prototype` 继承键绕过、`network: ""` 遮住 chainId、缺 `asset` 只 skip 等；测试从 85 增至 100。原因是 C3 的「通过」若建立在这些漏洞上会给出虚假信心。 | `85061d1` |
 | C4 sandbox 探针执行层 | 只靠一次客户端响应无法证明「有没有真的结算」。新增独立 mock upstream / facilitator 与合成卖家，`verify` 从 mock 请求日志生成观测；六种可注入缺陷逐一反证检查器能抓到真实时序问题，`forged-claim` 证明自报收据不能替代真实 `/settle`。仍是 sandbox，无 live 证据。 | `1a61cfc` |
-| C5 sandbox 探针执行层（Unreleased） | 同签名换键重放、同键重试、同 nonce 重新签名都会真实扣款，而单次响应无法区分。新增独立 mock cache 与有状态合成 seller，`verify-replay` 从 facilitator / upstream / cache 三组日志生成观测；七种缺陷逐一反证，包括「自报缓存命中但从不查缓存」与「命中仍结算」两种自报反证。矛盾观测保留 `sandbox.contradictions` 后规范化，让三条亏钱断言照常失败。仍是 sandbox，无 live 证据。 | 本次新增，待 commit |
-| C1 清单解析 + 真实 HTTP 探针（Unreleased） | 判定层此前只吃结构化输入，无法回答「清单写的和服务实际返回的是否一致」。新增 JSON / 受限 YAML 解析器与 `verify-manifest`：从本地文件或不同 origin 的 `/.well-known/x402` 读清单，对每个声明路径发真实 `GET`，从 402 响应解码生成观测。两轮独立复审发现的 13 个问题（路径逃逸、全 skip 假绿、来源误标、unsafe number、金额别名优先级等）全部修复；非假绿变异验证 2 个用例变红。不发付款、不结算、不读链，无 live 证据。 | 本次新增，待 commit |
+| C5 sandbox 探针执行层 | 同签名换键重放、同键重试、同 nonce 重新签名都会真实扣款，而单次响应无法区分。新增独立 mock cache 与有状态合成 seller，`verify-replay` 从 facilitator / upstream / cache 三组日志生成观测；七种缺陷逐一反证，包括「自报缓存命中但从不查缓存」与「命中仍结算」两种自报反证。矛盾观测保留 `sandbox.contradictions` 后规范化，让三条亏钱断言照常失败。仍是 sandbox，无 live 证据。 | `c904acd` |
+| C1 清单解析 + 真实 HTTP 探针 | 判定层此前只吃结构化输入，无法回答「清单写的和服务实际返回的是否一致」。新增 JSON / 受限 YAML 解析器与 `verify-manifest`：从本地文件或不同 origin 的 `/.well-known/x402` 读清单，对每个声明路径发真实 `GET`，从 402 响应解码生成观测。两轮独立复审发现的 13 个问题（路径逃逸、全 skip 假绿、来源误标、unsafe number、金额别名优先级等）全部修复；非假绿变异验证 2 个用例变红。不发付款、不结算、不读链，无 live 证据。 | `b1ddf3d` |
+| 别名冲突 / 快照 / loopback 加固 | 金额、payTo、asset、network 多别名同时出现且值不同时 fail-closed；地址按 EIP-55、网络按链号归一化避免误判；C4/C5 观测量改为一次性快照，拒绝 getter 换值与原型继承；loopback 八种写法归一化，防止自回显清单冒充独立来源。CLI 用法错误退出码与文档对齐为 3。 | `2c42c2c`、`e5880f6` |
+| 三处 fail-open 修复（C1 / C4 / C5） | C1 清单声明一条从未被 402 挑战观测到的链时不再静默放行；C5 新增 `c5.nonce-reuse.no-forward`，重签 nonce 被拒却仍转发上游必须失败；C4 识别带 query 的 `/settle?...`（C4/C5 共用 `isSettlePath()`），堵住「违规收费被漏检」。每项均做复现→测试→回退变红→恢复全绿，测试 289→290。 | `418c132` |
 
 ## 3. 测试结果
 
@@ -58,9 +65,10 @@ $ npm run check
  ✓ test/settlement-order-runner.test.ts (19 tests)
  ✓ test/replay-runner.test.ts (21 tests)
  ✓ test/cli-usage-exit.test.ts (7 tests)
+ ✓ test/junit-report.test.ts (20 tests)
 
- Test Files  12 passed (12)
-      Tests  290 passed (290)
+ Test Files  13 passed (13)
+      Tests  310 passed (310)
 
 > tsc -p tsconfig.build.json
 exit=0
@@ -122,12 +130,12 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 
 | 阶段 | 状态 | 证据 |
 |---|---|---|
-| ① 登记 PR | **已提交（OPEN / MERGEABLE / `build` success）**，截至 `2026-11-23` 尚未合并 | https://github.com/electric-capital/open-dev-data/pull/3153 |
+| ① 登记 PR | **已提交（OPEN / MERGEABLE / CLEAN）**，截至 `2026-12-02` 尚未合并 | https://github.com/electric-capital/open-dev-data/pull/3153 |
 | ② 生态映射生效 | 未确认（依赖 ① 合并） | developerreport 侧截图或链接 |
 | ③ Commit 抓取 | 未开始（依赖 ②） | 统计页面表现 |
 | ④ 开发者归因 | 未确认（依赖 ②） | 归属页面 |
 
-> ① 的 PR 创建于 `2026-11-17`，分别在 `2026-11-20` 与 `2026-11-23` 复查：仍为 OPEN / MERGEABLE / `build` success，没有 review 或 comment。②–④ 尚未发生，不能提前写成「已生效」。
+> ① 的 PR 创建于 `2026-11-17`，分别在 `2026-11-20`、`2026-11-23` 与 `2026-12-02` 复查：仍为 OPEN / MERGEABLE / CLEAN，没有 review 或 comment。②–④ 尚未发生，不能提前写成「已生效」。
 
 ## 6. 技术关联证据（供核验）
 
@@ -141,7 +149,7 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 | EIP-3009 授权可恢复（离线 `ecrecover`） | `src/checks/c3-authorization.ts` 的 `c3.signature-recovery` + `test/c3-authorization.test.ts` |
 | 签名规范性（v ∈ {27,28}、低 s） | `src/eip712.ts` 的 `parseSignature65` + `c3.signature-format` / `c3.signature-low-s` |
 | 清单声明与实测挑战的链 / 收款方 / 资产 / 金额绑定一致性 | `src/checks/c1-manifest.ts` 的 `c1.network` / `c1.pay-to-match` / `c1.asset-match` / `c1.amount-match` + `test/c1-manifest.test.ts` |
-| C1 清单解析与真实 HTTP 402 探针：`verify-manifest` 从独立清单逐路径发 `GET`，从真实响应解码观测 | `src/manifest.ts`、`src/probes/manifest.ts`、`src/cli.ts` + `test/manifest-runner.test.ts`（28 个，含两轮对抗复审回归与 CLI 契约） |
+| C1 清单解析与真实 HTTP 402 探针：`verify-manifest` 从独立清单逐路径发 `GET`，从真实响应解码观测 | `src/manifest.ts`、`src/probes/manifest.ts`、`src/cli.ts` + `test/manifest-runner.test.ts`（38 个，含两轮对抗复审回归与 CLI 契约） |
 | 结算时序可执行验证：`/verify` → 上游 → `/settle` → 收据的探针编排 | `src/probes/settlement-order.ts` + `src/sandbox/` + `x402conf verify` + `test/settlement-order-runner.test.ts`（七种模式与 `forged-claim` 信任边界反证） |
 | 重放与幂等可执行验证：三场景×两次尝试的探针编排与缓存自报反证 | `src/probes/replay.ts`、`src/sandbox/replay-seller.ts`、`src/sandbox/mock-services.ts`（`startMockCache`）+ `x402conf verify-replay` + `test/replay-runner.test.ts`（七种缺陷、场景隔离、两种自报反证、矛盾观测规范化） |
 | 依赖 | `package.json`：`viem` 用于地址校验、EIP-712 编码与签名恢复，`zod` 用于载荷校验 |
@@ -160,11 +168,15 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 | C5 重放与幂等 | `src/checks/c5-replay-idempotency.ts` | 14 | 34 | 已 commit `6f37c24`（+ 复审 2 例） | 124 → 155 → 157 |
 | C1 清单一致性 | `src/checks/c1-manifest.ts` | 12 | 29 | 已 commit `12be087` | 155 → 184 |
 | C4 sandbox 探针执行层 + `verify` | `src/probes/settlement-order.ts`、`src/sandbox/` | 12（复用判定层） | 18 | 已 commit `1a61cfc` | 184 → 202 |
-| C5 sandbox 探针执行层 + `verify-replay` | `src/probes/replay.ts`、`src/sandbox/replay-seller.ts`、`src/sandbox/mock-services.ts` | 14（复用判定层） | 21 | 本次新增（Unreleased） | 202 → 222 → 223 |
-| C1 清单解析 + HTTP 探针 runner + `verify-manifest` | `src/manifest.ts`、`src/probes/manifest.ts` | 12（复用判定层） | 31 | 本次新增（Unreleased） | 222 → 258（含下方 8 条安全加固） |
-| 金额别名冲突 / 输入快照 / 来源独立性加固 | `src/checks/parse.ts`、`c2-challenge.ts`、`c3-authorization.ts`、`c4-settlement-order.ts`、`c5-replay-idempotency.ts`、`src/cli.ts` | — | 8 | 本次新增（Unreleased） | 统一 `AMOUNT_ALIASES`；C4/C5 一次性快照 + 自有属性；loopback 归一化 |
+| C5 sandbox 探针执行层 + `verify-replay` | `src/probes/replay.ts`、`src/sandbox/replay-seller.ts`、`src/sandbox/mock-services.ts` | 14（复用判定层） | 21 | 已 commit `c904acd` | 202 → 222 |
+| C1 清单解析 + HTTP 探针 runner + `verify-manifest` | `src/manifest.ts`、`src/probes/manifest.ts` | 12（复用判定层） | 38 | 已 commit `b1ddf3d` | 222 → 250 |
+| 金额别名冲突 / 输入快照 / 来源独立性加固 | `src/checks/parse.ts`、`c2-challenge.ts`、`c3-authorization.ts`、`c4-settlement-order.ts`、`c5-replay-idempotency.ts`、`src/cli.ts` | — | 8 | 已 commit `2c42c2c` | 250 → 258，统一 `AMOUNT_ALIASES`、C4/C5 一次性快照、loopback 归一化 |
+| CLI 用法错误退出码对齐 | `src/cli.ts` | — | 5 | 已 commit `e5880f6` | 258 → 263 |
+| C1 多链 fail-open / C5 no-forward / 多 option 观测 | `src/checks/c1-manifest.ts`、`c5-replay-idempotency.ts`、`src/probes/manifest.ts`、`src/sandbox/replay-seller.ts` | C5 +1 | 7 | 已 commit `418c132` 的前序工作树 | 263 → 289，断言 13→14 |
+| C4 带 query 的 `/settle` 漏检修复 | `src/sandbox/mock-services.ts`、`src/probes/settlement-order.ts`、`replay.ts`、`sandbox/seller.ts` | — | 1 | 已 commit `418c132` | 289 → 290 |
+| JUnit XML reporter | `src/report/junit.ts`、`src/cli.ts`、`src/index.ts` | — | 20 | 本次工作树，待 commit | 290 → 310 |
 
-六个增量都未发布为新的 npm 版本，也不计入 `0.2.0` 的定稿区间。
+除最后一项外都已 commit，但都未发布为新的 npm 版本，也不计入 `0.2.0` 的定稿区间。当前测试基线 310。
 
 需要如实区分：C1 / C4 / C5 的判定逻辑都是纯函数，输入为调用方注入的可信观测或结构化清单。C4 / C5 的 `verify` / `verify-replay` 已能真实跑完各自探针，但观测来自仓库自建的 mock 日志与合成卖家；C5 的重新签名用本地标记模拟，不读链上 `authorizationState`。C1 的 `verify-manifest` 已能解析清单并对真实端点发 HTTP 探针，但来源独立性只靠 `--manifest` / 不同 origin 的 `/.well-known/x402` 标记，不验证清单签名；它不发付款、不结算、不读链。接真实 facilitator / 链上遥测的 runner 与 `--pay` 仍未实现，**没有** live 结算证据。它们不改变 `docs/EVIDENCE.md` 的「尚无 live 记录」结论。规格见 `docs/CHECKS.md`，边界见 `docs/LIMITATIONS.md`。
 

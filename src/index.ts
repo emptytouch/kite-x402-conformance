@@ -16,3 +16,4 @@ export * from "./sandbox/seller.js";
 export * from "./sandbox/replay-seller.js";
 export * from "./probes/settlement-order.js";
 export * from "./probes/replay.js";
+export * from "./report/junit.js";

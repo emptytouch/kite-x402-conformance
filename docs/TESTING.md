@@ -10,7 +10,7 @@ npm run build      # 产出 dist/
 npm run check      # 上面三步串起来，提交前必跑
 ```
 
-当前基线：**12 个测试文件 / 290 个用例全绿**（`typecheck` 无输出即通过）。其中 C1 判定层 31 个、C2 挑战结构 28 个（含安全字段别名冲突与地址大小写等价）、C3 授权 54 个（含安全字段别名冲突、`chain` 别名、CAIP-2/裸链号等价与多选项隔离）、C4 判定层 25 个、C5 判定层 34 个、C4 sandbox runner 与 CLI 契约 19 个、C5 sandbox runner 与 CLI 契约 21 个、C1 清单解析 / HTTP 探针 runner 与 CLI 契约 38 个、CLI 用法错误退出码与参数校验 7 个、EIP-712 16 个、网络 9 个、wire 8 个。
+当前基线：**13 个测试文件 / 310 个用例全绿**（`typecheck` 无输出即通过）。其中 C1 判定层 31 个、C2 挑战结构 28 个（含安全字段别名冲突与地址大小写等价）、C3 授权 54 个（含安全字段别名冲突、`chain` 别名、CAIP-2/裸链号等价与多选项隔离）、C4 判定层 25 个、C5 判定层 34 个、C4 sandbox runner 与 CLI 契约 19 个、C5 sandbox runner 与 CLI 契约 21 个、C1 清单解析 / HTTP 探针 runner 与 CLI 契约 38 个、CLI 用法错误退出码与参数校验 7 个、JUnit reporter 20 个、EIP-712 16 个、网络 9 个、wire 8 个。
 
 ## 覆盖场景
 
@@ -25,6 +25,7 @@ npm run check      # 上面三步串起来，提交前必跑
 | `test/settlement-order-runner.test.ts`（19） | 真实 HTTP 起三个本地服务跑四探针；良性模式 12/12 且观测值来自 mock 日志；六种缺陷模式各自的失败断言精确匹配；带 query 的 `/settle?...` 仍算真实结算（`charge-on-error` 端到端反证）；C4 / C5 共用 `isSettlePath`；`forged-claim` 与 `none` 收据相同但结算判定相反（信任边界反证）；captures 不跨探针重复；非法 defect / timeout；`isSandboxDefect` 拒绝继承键；CLI 位置参数假绿回归、`--defect` 退出码与 JSON |
 | `test/c5-replay-idempotency.test.ts`（34） | 三场景正例 14/14；同签名换键重放、同键重试、同 nonce 重签各自的二次结算/拒绝/转发断言（含 nonce 重签被拒却仍转发上游的 no-forward 缺口）；`first-settled` 前置与 `same-result` 收据对照；原型继承字段拒绝；**getter 换值时每个字段只读一次（校验与判定共享快照）**；skip 级联与输入矛盾 |
 | `test/replay-runner.test.ts`（21） | 真实 HTTP 起四个本地服务跑三场景×两次尝试；良性 14/14 且观测只来自 mock 日志；八种缺陷各自失败项精确匹配；场景顺序隔离（首次不被其他场景签名污染）；`idem-no-cache` 自报命中但 cache 日志无 `GET` 的反证；`idem-cached-rebill` 矛盾规范化 + `sandbox.contradictions` 原始证据；`forged-claim` 与 `first-not-settled` 收据行为对照；captures 按场景与尝试归属；非法 defect / timeout（含溢出上界）；`isC5Defect` 拒绝继承键；CLI 位置参数假绿回归、`--defect` 退出码与 JSON |
+| `test/junit-report.test.ts`（20） | 五个 XML 实体与 XML 1.0 非法控制字符转义；恶意 detail 不能注入假 testcase；target / notes 转义；pass/fail/skip 三种元素映射、warning 不降级为 skip；计数一致；空报告与 time 属性边界；CLI `--reporter junit` 良性 12/0 exit 0、缺陷 1 failure exit 0→1、未知 reporter / 与 `--json` 冲突 exit 3 且无报告、`--json` 别名仍工作、notes 进 `system-out` |
 | `test/manifest-runner.test.ts`（38） | JSON / YAML / YAML BOM 清单解析；JSON number 与 YAML 裸数字金额拒绝；前导零与路径逃逸 / fragment / network-path reference 拒绝；UTF-8 BOM、行尾注释、无缩进序列接受；注入 fetcher 做真实 402 响应 → `ObservedEntry` 生成；network 从支付选项读取而非顶层冲突值；**金额/payTo/asset/network 别名冲突 → runner 错误、同值别名、地址大小写与 CAIP-2/裸链号等价放行**；unsafe number 诊断；非 402 / 无头响应的占位值触发 `c1.challenge-shape` 失败与级联 skip；头存在但不可解码 → runner 错误；来源判定（`static-file` / `well-known` / `unknown`）；**loopback 八种写法归一化为同机、三类不同 origin 不误判**；CLI 位置参数拒绝、来源互斥、parse failure 与全 skip 退出码 3 |
 
 **未覆盖**：外部网络请求、真实 facilitator、真实链上结算。C3 的签名是测试内用固定私钥真实生成的（不是桩），但**没有**向任何链接广播；`examples/mock-payer.ts` 也一样，只做本地 EIP-712 计算。C4 / C5 runner 确实通过 HTTP 调用了 mock upstream / facilitator / cache，但被测卖家是仓库内置的合成实现（见 `src/sandbox/seller.ts` 与 `src/sandbox/replay-seller.ts`）。C1 runner 的探针在测试里通过注入 fetcher 构造响应，不访问外部网络；手工对本机合成卖家发真实 HTTP 的演示见 `docs/EVIDENCE.md`，它仍不付款、不结算。真实结算、链上收据核验与接真实服务的观测采集均未实现，见 `docs/CHECKS.md` 与 `docs/LIMITATIONS.md`。
@@ -43,6 +44,8 @@ npm run check      # 上面三步串起来，提交前必跑
 测试从 282 增至 289（C1 判定层 +2 / C1 runner +2 / C5 判定层 +2 / C5 runner +1）。
 
 C4 自审另确认一个 fail-open：C5 已把 `/settle?...` 当真实结算，C4 却精确匹配 `/settle`，而 mock 日志记录的是含 query 的原始 URL。把 `charge-on-error` 缺陷改为发 `/settle?source=charge-on-error` 后，卖家在 503 时确实结算，C4 的 `failedIds` 却为空、12/12 全绿、exit 0。现抽出共享 `isSettlePath()` 供两个探针使用，`charge-on-error` 保留带 query 的 settle 作端到端反证；C4 回退精确匹配 → `a query-suffixed settle call is still a real settlement` 变红，恢复后 C4/C5 探针 40/40、全量 290/290。测试从 289 增至 290（C4 runner +1）。
+
+JUnit reporter 的非假绿验证：把 `emit()` 改成「只要 reporter=junit 就返回 0」，`a real defect reports one failure and still exits 1` 立即变红（期望 1 实得 0），恢复后 20/20。输出另用 Python `xml.etree.ElementTree` 实际解析：良性 `tests=12 failures=0 cases=12` exit 0，`bad-receipt` `failures=1` 且 `<failure type=critical>` exit 1。测试从 290 增至 310（新增 `test/junit-report.test.ts` 20 个）。
 
 修复 A 的独立复审又发现一个由修复引入的**误判回归**：runner 原只用 `pickPaymentOption` 取挑战的第一个 `accepts`，一个真正多链的服务（挑战同时广告 2368 + 2366）只会产出 2368 一条观测，反向检查于是把 2366 当成「从未观测的虚假链」误判 critical fail。现 runner 改为对**每个 `accepts` 选项**各产出一条观测（每个 option 独立做别名冲突与 unsafe number 检查），非法多链声明仍被反向检查抓到，合法多链不再误判。变异反证：把 runner 改回只取首选项 →「observes every advertised option」用例变红，恢复后全绿。
 

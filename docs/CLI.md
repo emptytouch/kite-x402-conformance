@@ -393,6 +393,26 @@ re-encoded: eyJ4NDAyVmVyc2lvbiI6MiwiYWNjZXB0cyI6W119
 
 支持 base64、base64url、百分号编码与裸 JSON 四种输入；都解不出时退出码 3 并说明原因。
 
+## 输出格式 `--reporter`
+
+五个产出判定结论的命令（`check` / `authorize` / `verify` / `verify-replay` / `verify-manifest`）都支持 `--reporter <terminal|json|junit>`，默认 `terminal`：
+
+| 值 | 输出 | 用途 |
+|---|---|---|
+| `terminal` | 人类可读彩色报告 | 本地调试 |
+| `json` | 单个 JSON 对象，含 `summary` / `results` 与命令特定证据 | 自定义 CI 消费 |
+| `junit` | JUnit XML（`testsuites` → `testsuite` → `testcase`） | GitHub Actions / GitLab / Jenkins 直接解析 |
+
+`--json` 保留为 `--reporter json` 的别名；两者同时给出且互相冲突时退出码 3，不会静默选一种格式（避免 CI 按 JSON 解析却拿到 XML）。`--reporter bogus` 同样退出 3，不产出任何报告。
+
+**reporter 不影响结论**：同一组 `results` 在三种格式下退出码完全一致。JUnit 里 `pass` → 空 `testcase`，`fail` → `<failure type="critical|warning">`，`skip` → `<skipped>`（skip 永不计入 pass），`tests` / `failures` / `errors` / `skipped` 计数与终端报告一致。所有服务可控文本（标题、详情、target、notes）都做 XML 转义并剔除 XML 1.0 非法控制字符，挑战方不能用恶意 detail 注入假通过用例。`time` 属性按实测耗时输出（秒，三位小数），未测时不输出。sandbox 与「无 live 结算」的声明写入 `<system-out>`，机器解析后仍可复核能力边界。
+
+```bash
+x402conf verify --reporter junit > x402-c4.xml
+x402conf verify --defect bad-receipt --reporter junit > x402-c4-negative.xml   # 期望 exit=1
+x402conf verify-manifest --manifest manifest.json --base-url https://api.example.com --reporter junit > x402-c1.xml
+```
+
 ## 退出码
 
 | 码 | 含义 | CI 建议 |

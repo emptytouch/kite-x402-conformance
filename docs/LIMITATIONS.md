@@ -10,13 +10,14 @@
 | C3：授权可构造（14 条断言，EIP-712 域 + EIP-3009 恢复） | ✅ 已实现 | 见 `docs/CHECKS.md` |
 | CLI：`check` / `authorize` / `verify` / `verify-replay` / `verify-manifest` / `networks` / `decode` | ✅ 已实现 | `verify` / `verify-replay` 仅内置 sandbox；`verify-manifest` 是真实 HTTP 黑盒探针，见 `docs/CLI.md` |
 | 配置校验（环境变量 + 地址格式） | ✅ 已实现 | 非法值启动即失败 |
-| JSON 输出（stdout） | ✅ 已实现 | 尚未写文件、未出 JUnit |
+| JSON 输出（stdout） | ✅ 已实现 | `--json` / `--reporter json`，未写文件 |
+| JUnit XML 输出（stdout） | ✅ 已实现 | `--reporter junit`，五个判定命令共用；不含 sandbox 原始日志，证据以 `<system-out>` 声明与 JSON 报告互补 |
 | C1 清单一致性（判定层 + 清单解析 + HTTP 探针） | ✅ 已实现 | `src/manifest.ts` 解析 JSON / 受限 YAML，`src/probes/manifest.ts` 对真实端点发 402 探针；**不发付款、不结算、不读链**，清单真实性由来源标记而非密码学验证 |
 | C4 结算时序（判定层 + sandbox runner） | ✅ 已实现 | `checkSettlementOrder` 纯函数 12 断言；`x402conf verify` 用独立 mock 日志产生四探针观测。**只测内置合成卖家，不连真实服务** |
 | C5 重放与幂等（判定层 + sandbox runner） | ✅ 已实现 | `checkReplayIdempotency` 纯函数 14 断言；`x402conf verify-replay` 用独立 mock upstream / facilitator / cache 日志产生三场景观测。**只测内置合成卖家，不读链上 `authorizationState`** |
 | `doctor` 环境自检 | ❌ 未实现 | 计划 W4 |
 | `--pay` 实盘模式 | ❌ 未实现 | 私钥变量已预留，当前版本**没有任何代码读取它** |
-| `probes/`（周期探测）、`reporters/`（JUnit/SARIF） | ❌ 未实现 | 仅规划，未落空壳代码 |
+| `probes/`（周期探测）、SARIF reporter | ❌ 未实现 | 仅规划，未落空壳代码；JUnit 已实现 |
 
 ## 模拟与真实的分界
 

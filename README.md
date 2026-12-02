@@ -2,7 +2,7 @@
 
 对 Kite 链上的 x402 收费 API 做**黑盒一致性检查**的命令行工具。输入一个 URL，输出「这个服务是否按 x402 v2 的约定收费」。
 
-当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 条断言 + 清单解析 + 真实 HTTP 402 探针）、**C2：402 挑战结构**（10 条断言）、**C3：授权可构造**（14 条断言）、**C4：结算时序**（12 条断言 + sandbox 探针执行层）与 **C5：重放与幂等**（14 条断言 + sandbox 探针执行层），共 290 个自动化测试与 CI。C4 / C5 用独立 mock 日志产生观测、可端到端跑通，但只测内置合成卖家。C1 的 `verify-manifest` 从独立清单出发对真实端点发 HTTP 探针，比对清单声明与实际 402 挑战；它不发付款、不结算、不读链上状态。全项目无 live 证据。
+当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 条断言 + 清单解析 + 真实 HTTP 402 探针）、**C2：402 挑战结构**（10 条断言）、**C3：授权可构造**（14 条断言）、**C4：结算时序**（12 条断言 + sandbox 探针执行层）与 **C5：重放与幂等**（14 条断言 + sandbox 探针执行层），共 310 个自动化测试与 CI（含 `--reporter junit` 输出，可被 CI 直接解析）。C4 / C5 用独立 mock 日志产生观测、可端到端跑通，但只测内置合成卖家。C1 的 `verify-manifest` 从独立清单出发对真实端点发 HTTP 探针，比对清单声明与实际 402 挑战；它不发付款、不结算、不读链上状态。全项目无 live 证据。
 
 ```
 $ x402conf check http://localhost:8080/v1/echo
@@ -88,6 +88,8 @@ C1 / C4 / C5 的判定逻辑都作为库函数提供（`checkManifestConsistency
 | `x402conf verify-manifest` | 对真实端点执行 C1：解析独立清单并逐路径发 402 探针，比对声明与挑战 |
 | `x402conf networks` | 列出内置 Kite 网络与端点确证状态 |
 | `x402conf decode <value>` | 解码 `PAYMENT-*` 头，便于排障 |
+
+报告格式：`--reporter terminal|json|junit`（默认 terminal，`--json` 是 json 别名）。JUnit 模式把 pass/fail/skip 映射为 `testcase` / `failure` / `skipped`，服务可控文本全部 XML 转义，退出码与另外两种格式一致。
 
 明确不做（Non-goals）：不实现 facilitator，不托管资金，不做 Web UI，不替代安全审计，不在 CI 中发送真实交易。
 

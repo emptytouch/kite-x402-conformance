@@ -6,6 +6,7 @@ import pc from "picocolors";
 import { isAddress } from "viem";
 
 import { checkAuthorization } from "./checks/c3-authorization.js";
+import { formatJUnitReport } from "./report/junit.js";
 import { parseManifest } from "./manifest.js";
 import { runManifestProbes } from "./probes/manifest.js";
 import { checkChallenge } from "./checks/c2-challenge.js";
@@ -50,6 +51,27 @@ function exitCodeFor(summary: Summary): number {
   if (summary.criticalFail > 0) return EXIT.criticalFail;
   if (summary.warningFail > 0) return EXIT.warningFail;
   return EXIT.ok;
+}
+
+type Reporter = "terminal" | "json" | "junit";
+const REPORTERS: readonly Reporter[] = ["terminal", "json", "junit"];
+
+interface ReporterOptions {
+  readonly json?: boolean;
+  readonly reporter?: string;
+}
+
+/**
+ * `--json` predates `--reporter` and stays as its alias. Conflicting flags
+ * are a caller error (exit 3), never a silent choice of one output format:
+ * a CI job parsing JSON while the tool prints XML would read nothing.
+ */
+function resolveReporter(options: ReporterOptions): Reporter | undefined {
+  const explicit = options.reporter;
+  if (explicit !== undefined && !REPORTERS.includes(explicit as Reporter)) return undefined;
+  if (options.json === true && explicit !== undefined && explicit !== "json") return undefined;
+  if (explicit !== undefined) return explicit as Reporter;
+  return options.json === true ? "json" : "terminal";
 }
 
 /**
@@ -97,38 +119,56 @@ function printHuman(
   }
 }
 
-function emit(
-  command: "check" | "authorize" | "verify" | "verify-replay" | "verify-manifest",
-  target: string,
-  network: KiteNetworkName,
-  results: readonly CheckResult[],
-  json: boolean,
-  extra: Record<string, unknown> = {},
-  notes: readonly string[] = [],
-  exitCodeOverride?: (summary: Summary) => number,
-): number {
-  const summary = summarise(results);
-  if (json) {
+interface EmitInput {
+  readonly command: "check" | "authorize" | "verify" | "verify-replay" | "verify-manifest";
+  readonly target: string;
+  readonly network: KiteNetworkName;
+  readonly results: readonly CheckResult[];
+  readonly reporter: Reporter;
+  readonly extra?: Record<string, unknown>;
+  readonly notes?: readonly string[];
+  readonly exitCodeOverride?: (summary: Summary) => number;
+  readonly durationMs?: number;
+}
+
+function emit(input: EmitInput): number {
+  const summary = summarise(input.results);
+  if (input.reporter === "json") {
     console.log(
       JSON.stringify(
         {
           tool: "x402conf",
           version: VERSION,
-          command,
-          target,
-          network: networkByName(network).caip2,
-          ...extra,
+          command: input.command,
+          target: input.target,
+          network: networkByName(input.network).caip2,
+          ...input.extra,
           summary,
-          results,
+          results: input.results,
         },
         null,
         2,
       ),
     );
+  } else if (input.reporter === "junit") {
+    console.log(
+      formatJUnitReport({
+        tool: "x402conf",
+        version: VERSION,
+        command: input.command,
+        target: input.target,
+        network: networkByName(input.network).caip2,
+        results: input.results,
+        notes: input.notes,
+        durationMs: input.durationMs,
+      }),
+    );
   } else {
-    printHuman(target, network, results, notes);
+    printHuman(input.target, input.network, input.results, input.notes);
   }
-  return exitCodeOverride === undefined ? exitCodeFor(summary) : exitCodeOverride(summary);
+  // The reporter never influences the verdict: the same results produce the
+  // same exit code in terminal, JSON and JUnit modes.
+  return input.exitCodeOverride === undefined ? exitCodeFor(summary) : input.exitCodeOverride(summary);
 }
 
 function resolveNetwork(raw: string | undefined, config: Config): KiteNetworkName | undefined {
@@ -169,9 +209,15 @@ function parseInteger(raw: string, minimum: number): number | undefined {
 
 async function runCheck(
   url: string,
-  options: { network?: string; timeout?: string; json?: boolean; expectedPayTo?: string },
+  options: { network?: string; timeout?: string; json?: boolean; reporter?: string; expectedPayTo?: string },
   config: Config,
 ): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
   const network = resolveNetwork(options.network, config);
   if (network === undefined) {
     console.error(pc.red(`unknown network "${options.network ?? ""}"; expected mainnet or testnet`));
@@ -209,13 +255,21 @@ async function runCheck(
     ...(expectedPayTo ? { expectedPayTo } : {}),
   });
 
-  return emit("check", url, network, results, options.json === true);
+  return emit({
+    command: "check",
+    target: url,
+    network,
+    results,
+    reporter,
+    durationMs: Date.now() - started,
+  });
 }
 
 interface AuthorizeOptions {
   network?: string;
   timeout?: string;
   json?: boolean;
+  reporter?: string;
   paymentSignature?: string;
   challenge?: string;
   now?: string;
@@ -224,6 +278,12 @@ interface AuthorizeOptions {
 }
 
 async function runAuthorize(url: string | undefined, options: AuthorizeOptions, config: Config): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
   const network = resolveNetwork(options.network, config);
   if (network === undefined) {
     console.error(pc.red(`unknown network "${options.network ?? ""}"; expected mainnet or testnet`));
@@ -308,13 +368,22 @@ async function runAuthorize(url: string | undefined, options: AuthorizeOptions, 
     ...(maxWindow === undefined ? {} : { maxWindowSeconds: maxWindow }),
   });
 
-  return emit("authorize", target, network, results, options.json === true, { evaluatedAt: now });
+  return emit({
+    command: "authorize",
+    target,
+    network,
+    results,
+    reporter,
+    extra: { evaluatedAt: now },
+    durationMs: Date.now() - started,
+  });
 }
 
 interface VerifyOptions {
   defect?: string;
   timeout?: string;
   json?: boolean;
+  reporter?: string;
 }
 
 /**
@@ -323,6 +392,12 @@ interface VerifyOptions {
  * in this sandbox, never about a real chain or real funds.
  */
 async function runVerify(options: VerifyOptions): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
   const rawDefect = options.defect ?? "none";
   if (!isSandboxDefect(rawDefect)) {
     console.error(pc.red(`unknown --defect "${rawDefect}"; expected one of: ${SANDBOX_DEFECTS.join(", ")}`));
@@ -348,13 +423,13 @@ async function runVerify(options: VerifyOptions): Promise<number> {
     "sandbox only: mock upstream + mock facilitator, no real chain, no funds",
     "upstreamCalled / settled come from mock request logs, never from seller headers",
   ];
-  return emit(
-    "verify",
-    `sandbox:${defect}`,
-    "testnet",
-    run.results,
-    options.json === true,
-    {
+  return emit({
+    command: "verify",
+    target: `sandbox:${defect}`,
+    network: "testnet",
+    results: run.results,
+    reporter,
+    extra: {
       sandbox: {
         defect,
         endpoints: run.endpoints,
@@ -363,13 +438,15 @@ async function runVerify(options: VerifyOptions): Promise<number> {
       },
     },
     notes,
-  );
+    durationMs: Date.now() - started,
+  });
 }
 
 interface ReplayVerifyOptions {
   defect?: string;
   timeout?: string;
   json?: boolean;
+  reporter?: string;
 }
 
 /**
@@ -379,6 +456,12 @@ interface ReplayVerifyOptions {
  * chain state or funds.
  */
 async function runReplayVerify(options: ReplayVerifyOptions): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
   const rawDefect = options.defect ?? "none";
   if (!isC5Defect(rawDefect)) {
     console.error(pc.red(`unknown --defect "${rawDefect}"; expected one of: ${C5_DEFECTS.join(", ")}`));
@@ -405,13 +488,13 @@ async function runReplayVerify(options: ReplayVerifyOptions): Promise<number> {
     "settled / upstreamCalled / cacheHit come from mock logs, never from seller headers",
     "a cache hit that also settled is reported under sandbox.contradictions",
   ];
-  return emit(
-    "verify-replay",
-    `sandbox:${defect}`,
-    "testnet",
-    run.results,
-    options.json === true,
-    {
+  return emit({
+    command: "verify-replay",
+    target: `sandbox:${defect}`,
+    network: "testnet",
+    results: run.results,
+    reporter,
+    extra: {
       sandbox: {
         defect,
         endpoints: run.endpoints,
@@ -421,7 +504,8 @@ async function runReplayVerify(options: ReplayVerifyOptions): Promise<number> {
       },
     },
     notes,
-  );
+    durationMs: Date.now() - started,
+  });
 }
 
 interface ManifestVerifyOptions {
@@ -431,6 +515,7 @@ interface ManifestVerifyOptions {
   timeout?: string;
   source?: string;
   json?: boolean;
+  reporter?: string;
 }
 
 /**
@@ -493,6 +578,12 @@ export function sameOrigin(a: string, b: string): boolean {
 async function runVerifyManifest(
   options: ManifestVerifyOptions,
 ): Promise<number> {
+  const reporter = resolveReporter(options);
+  if (reporter === undefined) {
+    console.error(pc.red(`--reporter must be one of ${REPORTERS.join(", ")}; --json is the json alias`));
+    return EXIT.runtimeError;
+  }
+  const started = Date.now();
   if ((options.manifest === undefined) === (options.manifestUrl === undefined)) {
     console.error(pc.red("pass exactly one of --manifest <path> or --manifest-url <url>"));
     return EXIT.runtimeError;
@@ -587,13 +678,13 @@ async function runVerifyManifest(
   if (source === "unknown") {
     notes.push("manifest came from the same origin as the target; C1 source check is skipped, not passed");
   }
-  return emit(
-    "verify-manifest",
-    options.baseUrl,
-    "testnet",
-    run.results,
-    options.json === true,
-    {
+  return emit({
+    command: "verify-manifest",
+    target: options.baseUrl,
+    network: "testnet",
+    results: run.results,
+    reporter,
+    extra: {
       manifest: {
         source: run.source,
         baseUrl: run.baseUrl,
@@ -602,8 +693,9 @@ async function runVerifyManifest(
       },
     },
     notes,
-    (summary) => exitCodeForManifest(summary, source),
-  );
+    exitCodeOverride: (summary) => exitCodeForManifest(summary, source),
+    durationMs: Date.now() - started,
+  });
 }
 
 const program = new Command();
@@ -639,8 +731,9 @@ program
   .option("--network <network>", "expected Kite network: mainnet | testnet")
   .option("--timeout <ms>", "request timeout in milliseconds", "10000")
   .option("--expected-pay-to <address>", "fail if the challenge advertises a different receiver")
-  .option("--json", "emit machine-readable JSON instead of a terminal report", false)
-  .action(async (url: string, options: { network?: string; timeout?: string; json?: boolean; expectedPayTo?: string }) => {
+  .option("--json", "alias for --reporter json")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
+  .action(async (url: string, options: { network?: string; timeout?: string; json?: boolean; reporter?: string; expectedPayTo?: string }) => {
     const config = loadConfigOrExit();
     if (config === undefined) return;
     process.exitCode = await runCheck(url, options, config);
@@ -657,7 +750,8 @@ program
   .option("--now <unixSeconds>", "evaluate the validity window at this timestamp instead of the current time")
   .option("--min-validity <seconds>", "required remaining validity; defaults to 6, as the reference facilitator does")
   .option("--max-window <seconds>", "advisory cap on the remaining replay window; defaults to maxTimeoutSeconds")
-  .option("--json", "emit machine-readable JSON instead of a terminal report", false)
+  .option("--json", "alias for --reporter json")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
   .action(async (url: string | undefined, options: AuthorizeOptions) => {
     const config = loadConfigOrExit();
     if (config === undefined) return;
@@ -674,7 +768,8 @@ program
   .argument("[unexpected...]", "no positional arguments; use --defect <mode>")
   .option("--defect <mode>", `inject one settlement bug: ${SANDBOX_DEFECTS.join(" | ")}`, "none")
   .option("--timeout <ms>", "per-request timeout in milliseconds", "5000")
-  .option("--json", "emit machine-readable JSON with raw mock logs", false)
+  .option("--json", "alias for --reporter json (raw mock logs included)")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
   .action(async (unexpected: string[], options: VerifyOptions) => {
     if (unexpected.length > 0) {
       console.error(pc.red(`verify takes no positional arguments; got: ${unexpected.join(" ")}`));
@@ -693,7 +788,8 @@ program
   .argument("[unexpected...]", "no positional arguments; use --defect <mode>")
   .option("--defect <mode>", `inject one replay bug: ${C5_DEFECTS.join(" | ")}`, "none")
   .option("--timeout <ms>", "per-request timeout in milliseconds", "5000")
-  .option("--json", "emit machine-readable JSON with raw mock logs", false)
+  .option("--json", "alias for --reporter json (raw mock logs included)")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
   .action(async (unexpected: string[], options: ReplayVerifyOptions) => {
     if (unexpected.length > 0) {
       console.error(pc.red(`verify-replay takes no positional arguments; got: ${unexpected.join(" ")}`));
@@ -715,7 +811,8 @@ program
   .option("--base-url <url>", "base URL of the service whose endpoints are probed")
   .option("--timeout <ms>", "per-request timeout in milliseconds", "10000")
   .option("--source <source>", "assert the manifest source: static-file | well-known | unknown")
-  .option("--json", "emit machine-readable JSON with manifest, probes and results", false)
+  .option("--json", "alias for --reporter json (manifest, probes and results included)")
+  .option("--reporter <format>", `output format: ${REPORTERS.join(" | ")} (default: terminal)`)
   .action(async (unexpected: string[], options: ManifestVerifyOptions) => {
     if (unexpected.length > 0) {
       console.error(pc.red(`verify-manifest takes no positional arguments; got: ${unexpected.join(" ")}`));
