@@ -8,11 +8,11 @@
 |---|---|
 | 仓库链接 | `https://github.com/emptytouch/kite-x402-conformance` |
 | 许可证 | Apache-2.0 |
-| 当前版本 | `0.2.0`（`85061d1` 发布版本）；HEAD 为 `c78660d`（C7 `--pay`，已 commit + push 且 CI 成功）；C1 / C4 / C5 runner、加固、JUnit、C6 / C8 / C7 均在 `[Unreleased]` 中，尚未发布为新的 npm 版本 |
+| 当前版本 | `0.2.0`（`85061d1` 发布版本）；HEAD 为 `dd9b003`（docs: 对齐提交材料与已合并的 C7 commit，已 commit + push）；C7 `--pay` 已在 `c78660d` commit + push 且 CI 成功；C1 / C4 / C5 runner、加固、JUnit、C6 / C8 / C7 均在 `[Unreleased]` 中，尚未发布为新的 npm 版本 |
 | 仓库创建 / 首次公开日期 | `2026-11-16`（GitHub created_at `2026-11-16T14:52:24Z`；首个 commit `a2e067b` 同日） |
-| 本期 authored commit | 共 15 个，全部作者 `emptytouch <21985668+emptytouch@users.noreply.github.com>`，无其他贡献者 |
+| 本期 authored commit | 共 16 个，全部作者 `emptytouch <21985668+emptytouch@users.noreply.github.com>`，无其他贡献者 |
 
-已提交的十五个 commit（按时间正序）：
+已提交的十六个 commit（按时间正序）：
 
 ```text
 a2e067b feat: initial C2 conformance checker with CLI, tests and docs
@@ -30,6 +30,7 @@ e5880f6 fix: align CLI usage exits and harden alias comparisons
 cb49113 feat: add JUnit XML reporter and sync submission record
 0f8a1a4 feat: add C6 facilitator failure matrix and C8 doctor
 c78660d feat: add opt-in live payment checks (C7)
+dd9b003 docs: align submission record with merged C7 commit
 ```
 
 ## 2. 本期变更
@@ -142,12 +143,12 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 
 | 阶段 | 状态 | 证据 |
 |---|---|---|
-| ① 登记 PR | **已提交（OPEN / MERGEABLE / CLEAN）**，截至 `2026-12-06` 尚未合并 | https://github.com/electric-capital/open-dev-data/pull/3153 |
-| ② 生态映射生效 | 未确认（依赖 ① 合并） | developerreport 侧截图或链接 |
-| ③ Commit 抓取 | 未开始（依赖 ②） | 统计页面表现 |
-| ④ 开发者归因 | 未确认（依赖 ②） | 归属页面 |
+| ① 登记 PR | **已合并**：`2026-12-07T16:09:02Z`，merge commit `f72d1d2`，合并者 `yizhao-ec` | https://github.com/electric-capital/open-dev-data/pull/3153 |
+| ② 生态映射生效 | 未确认（① 已合并，但不等于生态映射自动生效，需单独核验） | developerreport 侧截图或链接 |
+| ③ Commit 抓取 | 未确认（依赖 ②，尚无抓取证据） | 统计页面表现 |
+| ④ 开发者归因 | 未确认（依赖 ②，尚无归因证据） | 归属页面 |
 
-> ① 的 PR 创建于 `2026-11-17`，分别在 `2026-11-20`、`2026-11-23`、`2026-12-02` 与 `2026-12-06` 复查：仍为 OPEN / MERGEABLE / CLEAN，没有 review 或 comment。②–④ 尚未发生，不能提前写成「已生效」。
+> ① 的 PR 创建于 `2026-11-17`，分别在 `2026-11-20`、`2026-11-23`、`2026-12-02` 与 `2026-12-06` 复查：均为 OPEN / MERGEABLE / CLEAN，没有 review 或 comment；`2026-12-07` 复查已为 MERGED（合并时间 `2026-12-07T16:09:02Z`）。②–④ 尚未取得独立证据，不能因为 ① 合并就提前写成「已生效」。
 
 ## 6. 技术关联证据（供核验）
 
@@ -192,7 +193,7 @@ node dist/cli.js verify-manifest --manifest manifest.json --base-url http://loca
 | C8 `doctor` 环境自检 | `src/checks/c8-doctor.ts`、`src/probes/environment.ts` | 9 | 22 | 已 commit `0f8a1a4` | 345 → 367 |
 | C7 `--pay` 实盘付款与结算证据 | `src/checks/c7-live-payment.ts`、`src/live/pay.ts`、`src/cli.ts` | 7 | 51 | 已 commit `c78660d` | 367 → 418 |
 
-以上各项均已 commit（`c78660d` 为 HEAD），但都未发布为新的 npm 版本，也不计入 `0.2.0` 的定稿区间。当前测试基线 418。
+以上各项均已 commit（功能最后一项为 `c78660d`，当前 HEAD 为 `dd9b003`，仅更新本提交材料），但都未发布为新的 npm 版本，也不计入 `0.2.0` 的定稿区间。当前测试基线 418。
 
 需要如实区分：C1 / C4 / C5 的判定逻辑都是纯函数，输入为调用方注入的可信观测或结构化清单。C4 / C5 的 `verify` / `verify-replay` 已能真实跑完各自探针，但观测来自仓库自建的 mock 日志与合成卖家；C5 的重新签名用本地标记模拟，不读链上 `authorizationState`。C1 的 `verify-manifest` 已能解析清单并对真实端点发 HTTP 探针，但来源独立性只靠 `--manifest` / 不同 origin 的 `/.well-known/x402` 标记，不验证清单签名；它不发付款、不结算、不读链。接真实 facilitator / 链上遥测的通用 runner 仍未实现；C7 的 `--pay` 已能在显式 opt-in 下签名、提交并用链上收据核验一次付款，但自动化证据仍来自公开测试键 + 本地回环合成服务，**没有** live 结算证据，`docs/EVIDENCE.md` 的「尚无 live 记录」结论不变。规格见 `docs/CHECKS.md`，边界见 `docs/LIMITATIONS.md`。
 
