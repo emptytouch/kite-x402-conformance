@@ -23,6 +23,14 @@ export type ManifestParseResult =
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const AMOUNT_RE = /^(0|[1-9][0-9]*)$/;
 const FIELDS = ["path", "network", "payTo", "asset", "amount"] as const;
+// Controls (C0, DEL, C1) and lone surrogates have no stable representation in
+// a URL: new URL() rewrites them (e.g. \u0000 -> %00), so the path probed
+// would differ from the path the manifest declares.
+const PATH_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]/;
+// Separators spelled as %2F / %5C can decode to "//host" or "/\host" below
+// the URL layer. WHATWG URL keeps them encoded, but a downstream decoder
+// resolving them would escape the target origin.
+const ENCODED_SEPARATOR_RE = /%2f|%5c/i;
 
 function validPath(value: string): boolean {
   return (
@@ -36,7 +44,9 @@ function validPath(value: string): boolean {
     // A fragment is never sent over HTTP, so the declared path would not be
     // the path actually probed.
     !value.includes("#") &&
-    !/\s/.test(value)
+    !/\s/.test(value) &&
+    !PATH_CONTROL_RE.test(value) &&
+    !ENCODED_SEPARATOR_RE.test(value)
   );
 }
 

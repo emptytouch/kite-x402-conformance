@@ -381,6 +381,46 @@ describe("manifest runner regression guards", () => {
     }
   });
 
+  it("rejects control characters in a path instead of probing an encoded lookalike", () => {
+    // new URL() rewrites \u0000 -> %00, so the path actually probed would not
+    // be the path the manifest declares. The manifest is the contract under
+    // test and is joined verbatim; a drift here would hide a real mismatch.
+    for (const path of ["/v1/\u0000echo", "/v1/\u0001echo", "/v1/\u007Fecho"]) {
+      const text = JSON.stringify({
+        endpoints: [{ path, network: 2368, payTo: PAY_TO, asset: ASSET, amount: "1000" }],
+      });
+      expect(parseManifest(text).ok, JSON.stringify(path)).toBe(false);
+    }
+  });
+
+  it("rejects percent-encoded path separators that decode to a network-path reference", () => {
+    // The literal checks for "//" and "/\\" can be bypassed by spelling the
+    // separators as %2F / %5C. Even though WHATWG URL keeps them encoded,
+    // accepting them lets a downstream decoder resolve a different origin.
+    for (const path of [
+      "/%2Fattacker.example/v1/echo",
+      "/%2f%2fattacker.example/v1/echo",
+      "/%2F%5Cattacker.example/v1/echo",
+      "/%5cattacker.example/v1/echo",
+    ]) {
+      const text = JSON.stringify({
+        endpoints: [{ path, network: 2368, payTo: PAY_TO, asset: ASSET, amount: "1000" }],
+      });
+      expect(parseManifest(text).ok, path).toBe(false);
+    }
+  });
+
+  it("still accepts ordinary percent-encoded path segments", () => {
+    // Legitimate encodings (spaces, unicode, reserved query chars) must not be
+    // rejected by the separator guard.
+    for (const path of ["/v1/a%20b", "/v1/%E4%B8%AD%E6%96%87", "/v1/a%3Fb"]) {
+      const text = JSON.stringify({
+        endpoints: [{ path, network: 2368, payTo: PAY_TO, asset: ASSET, amount: "1000" }],
+      });
+      expect(parseManifest(text).ok, path).toBe(true);
+    }
+  });
+
   it("rejects an escaped path even if it reaches the runner", async () => {
     await expect(
       runManifestProbes({

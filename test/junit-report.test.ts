@@ -35,6 +35,21 @@ function report(results: readonly CheckResult[], extra: Record<string, unknown> 
   });
 }
 
+/** True when the string contains a surrogate that is not part of a valid pair. */
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)!;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * An XML reporter that emits raw service-controlled text is an injection
  * vector: a challenged service can close our <testcase> and add fake passes.
@@ -48,6 +63,33 @@ describe("JUnit XML escaping", () => {
     const escaped = xmlEscape("a\u0000b\u0008c\u000Bd\u001Fe");
     expect(escaped).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
     expect(escaped).toContain("\uFFFD");
+  });
+
+  it("replaces lone surrogates that are invalid XML 1.0 characters", () => {
+    // A lone high or low surrogate cannot be encoded in UTF-8 and makes a
+    // strict XML parser reject the whole report. Both orientations, and the
+    // two-code-unit noncharacter range, must be sanitised.
+    const hostile = "a\uD800b\uDC00c\uDFFFd\uFFFFe";
+    const escaped = xmlEscape(hostile);
+    expect(hasLoneSurrogate(escaped)).toBe(false);
+    expect(escaped).not.toContain("\uFFFF");
+    expect(escaped).toContain("\uFFFD");
+  });
+
+  it("preserves valid surrogate pairs, which are legal XML characters", () => {
+    const pair = "\uD83D\uDE00"; // 😀
+    expect(hasLoneSurrogate(pair)).toBe(false);
+    expect(xmlEscape(pair)).toBe(pair);
+    // A valid pair adjacent to hostile surrogates still survives intact.
+    expect(xmlEscape(`\uD800${pair}\uDC00`)).toBe(`\uFFFD${pair}\uFFFD`);
+  });
+
+  it("a hostile detail with lone surrogates cannot poison the whole report", () => {
+    const xml = report([fail("c4.x", "title", "decoded \uD800header\uDC00 value")]);
+    expect(hasLoneSurrogate(xml)).toBe(false);
+    expect(xml).toContain("decoded \uFFFDheader\uFFFD value");
+    // The document is still well-formed enough for the other assertions.
+    expect(xml.match(/<testcase /g)).toHaveLength(1);
   });
 
   it("a hostile detail cannot inject a fake passing testcase", () => {
