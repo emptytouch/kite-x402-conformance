@@ -67,6 +67,53 @@ export interface PayQuote {
   readonly timeoutSeconds: number;
 }
 
+type QuoteFingerprint = {
+  readonly chainId: number;
+  readonly asset: Hex;
+  readonly payTo: Hex;
+  readonly amount: bigint;
+  readonly domainName: string;
+  readonly domainVersion: string;
+  readonly timeoutSeconds: number;
+};
+
+/** Safety-bearing fields: two payable options may differ only outside this set. */
+function quoteFingerprint(quote: PayQuote): QuoteFingerprint {
+  return {
+    chainId: quote.chainId,
+    asset: quote.asset,
+    payTo: quote.payTo,
+    amount: quote.amount,
+    domainName: quote.domainName,
+    domainVersion: quote.domainVersion,
+    timeoutSeconds: quote.timeoutSeconds,
+  };
+}
+
+/**
+ * `c7.quote` promises one unambiguous quote. Several clean options that differ
+ * in a safety-bearing field are not "choose the first": the caller could be
+ * signed into paying a different receiver, asset, chain or amount than the
+ * option they inspected. Equivalent options are allowed so a challenge can
+ * advertise the same payment under different aliases or metadata.
+ */
+function conflictingQuoteProblems(quotes: readonly PayQuote[]): readonly string[] {
+  if (quotes.length < 2) return [];
+  const first = quoteFingerprint(quotes[0]!);
+  const fields = Object.keys(first) as (keyof QuoteFingerprint)[];
+  const conflicts = new Set<string>();
+  for (let index = 1; index < quotes.length; index += 1) {
+    const other = quoteFingerprint(quotes[index]!);
+    for (const field of fields) {
+      if (other[field] !== first[field]) conflicts.add(field);
+    }
+  }
+  if (conflicts.size === 0) return [];
+  return [
+    `challenge advertises conflicting payable options: ${[...conflicts].sort().join(", ")}`,
+  ];
+}
+
 export type QuoteRead =
   | { readonly ok: true; readonly value: PayQuote }
   | { readonly ok: false; readonly problems: readonly string[] };
@@ -240,7 +287,7 @@ function quoteFromOption(
   };
 }
 
-/** Decode the 402 challenge and pick a single option that is safe to pay. */
+/** Decode the 402 challenge and require one economically unambiguous payable option. */
 export function readQuote(
   challengeHeader: string | undefined,
   expectedNetwork: KiteNetworkName,
@@ -262,6 +309,10 @@ export function readQuote(
     else rejected.push(`option ${index}: ${read.problems.join(", ")}`);
   });
   if (clean.length === 0) return { ok: false, problems: rejected };
+  const conflicts = conflictingQuoteProblems(clean);
+  if (conflicts.length > 0) {
+    return { ok: false, problems: [...rejected, ...conflicts] };
+  }
   return { ok: true, value: clean[0] as PayQuote };
 }
 

@@ -43,6 +43,10 @@
   - 收据别名容忍与 parse.ts 对齐：空串跳过、只读自有属性（防原型污染）、`receipt` / `settlement` 两个包装独立解析；非空但格式错误的 hash 仍是明确失败，不被后续别名掩盖
   - 上游返回 2xx/3xx 时的 skip 原因文本原写「upstream was never called」，与事实相反，现报告实际 called/status
 
+### Fixed
+
+- **C7 多 payable options 歧义 fail-closed**：`c7.quote` 的契约要求「唯一、可支付的报价」，但 `readQuote()` 在多个合法选项存在时静默取 `clean[0]`。只读复现：挑战同时广告两个都合法的 `accepts`（`payTo=0x2222… / amount=1000` 与 `payTo=0x3333… / amount=2000`）时返回 `ok=true` 并选第一个，存在按非预期收款方或金额签名的风险。现对多个 clean option 比较安全字段 `chainId` / `asset` / `payTo` / `amount` / `domainName` / `domainVersion` / `timeoutSeconds`，任何一项不同即拒绝报价并列出冲突字段；等价选项（仅别名或非安全元数据不同）仍放行。新增 8 个回归测试覆盖六个安全字段分别冲突、等价多选项放行，以及冲突时不提交任何请求；变异反证：移除歧义守卫后 7 个用例变红，恢复后全绿。测试 430→438，`docs/CHECKS.md` 同步
+
 ### 边界说明
 
 此处描述的是最初的判定层。后续已补上 sandbox runner，`x402conf verify` 可以端到端跑通四探针；但**只测内置合成卖家**，不连真实 facilitator、不发真实交易、不产生 live 证据。把服务端自报头部当观测仍会使结论可被伪造，runner 用独立 mock 日志规避这一点。见 `docs/LIMITATIONS.md` 与 `docs/ARCHITECTURE.md`。

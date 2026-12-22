@@ -59,6 +59,27 @@ function challengeHeader(overrides: Record<string, unknown> = {}): string {
   });
 }
 
+function payableOption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    scheme: "exact",
+    network: "eip155:2368",
+    asset: ASSET,
+    payTo: PAY_TO,
+    amount: "1000",
+    maxTimeoutSeconds: 120,
+    extra: { name: "Demo USD", version: "1" },
+    ...overrides,
+  };
+}
+
+function twoPayableOptionsHeader(second: Record<string, unknown>): string {
+  return encodeHeaderValue({
+    x402Version: 2,
+    resource: { url: "http://seller.example/v1/echo" },
+    accepts: [payableOption(), payableOption(second)],
+  });
+}
+
 function receipt(status = "0x1", amount = "0x3e8", to = PAY_TO): Record<string, unknown> {
   return {
     status,
@@ -241,6 +262,49 @@ describe("C7 quote and payload builders", () => {
     const read = readQuote(raw, "testnet");
     expect(read.ok).toBe(true);
     if (read.ok) expect(read.value.amount).toBe(1000n);
+  });
+
+  it.each([
+    ["payTo", { payTo: "0x3333333333333333333333333333333333333333" }, "payTo"],
+    ["amount", { amount: "2000" }, "amount"],
+    ["asset", { asset: "0x4444444444444444444444444444444444444444" }, "asset"],
+    ["domain name", { extra: { name: "Other USD", version: "1" } }, "domainName"],
+    ["domain version", { extra: { name: "Demo USD", version: "2" } }, "domainVersion"],
+    ["timeout", { maxTimeoutSeconds: 180 }, "timeoutSeconds"],
+  ])("rejects two payable options that disagree on %s", (_label, override, field) => {
+    const read = readQuote(twoPayableOptionsHeader(override), "testnet");
+    expect(read.ok).toBe(false);
+    if (!read.ok) {
+      expect(read.problems.join(" ")).toContain("conflicting payable options");
+      expect(read.problems.join(" ")).toContain(field);
+    }
+  });
+
+  it("accepts multiple payable options when safety-bearing fields are equivalent", () => {
+    const read = readQuote(
+      twoPayableOptionsHeader({ description: "second option" }),
+      "testnet",
+    );
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.value.amount).toBe(1000n);
+  });
+
+  it("does not submit when advertised payable options conflict", async () => {
+    const harnessed = harness({
+      challenge: {
+        status: 402,
+        headers: {
+          "payment-required": twoPayableOptionsHeader({
+            payTo: "0x3333333333333333333333333333333333333333",
+            amount: "2000",
+          }),
+        },
+      },
+    });
+    const run = await runLivePayment(harnessed.options);
+    expect(run.results.find((result) => result.id === "c7.quote")?.status).toBe("fail");
+    expect(run.submission.attempted).toBe(false);
+    expect(harnessed.httpCalls).toHaveLength(0);
   });
 
   it("builds a payload that passes all fourteen C3 assertions", async () => {

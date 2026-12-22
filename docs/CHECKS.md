@@ -565,7 +565,7 @@ interface LivePaymentInput {
 | id | 断言 | 级别 | 失败对应的亏损场景 |
 |---|---|---|---|
 | `c7.mode` | 显式 `--pay`、私钥已配置、且前置 C2 没有 critical 失败 | critical | 参数错误或报价本身非法就付款；把调用方配置错误当成卖家不合规 |
-| `c7.quote` | 挑战产出唯一、可支付的报价（网络 / 资产 / 收款方 / 金额 / 域 / 超时窗口均自洽） | critical | 按歧义报价签名，付到另一个地址、另一条链或另一个金额 |
+| `c7.quote` | 挑战产出唯一、可支付的报价（网络 / 资产 / 收款方 / 金额 / 域 / 超时窗口均自洽；多个 payable options 必须在这些安全字段上完全等价） | critical | 按歧义报价签名，付到另一个地址、另一条链或另一个金额 |
 | `c7.authorization` | 本地构造的载荷通过全部 **critical** C3 断言后才允许提交；结果为空、全 skip 或自校验抛错都不算通过 | critical | 明知签名会失败仍发出去，或把未验证的载荷（如 ERC-6492 包裹签名）当成已付款证据 |
 | `c7.submission` | 带 `PAYMENT-SIGNATURE` 的请求确实发出且返回 2xx | critical | 402 / 5xx 被当成「已付款」，付费内容没拿到 |
 | `c7.receipt` | `PAYMENT-RESPONSE` 解码成功、**显式 `success: true`**、且含合法 32 字节 tx hash | critical | 卖家自报「已结算」但没有任何可核验交易；只给 hash 不给成功标志同样不算证据 |
@@ -585,6 +585,7 @@ interface LivePaymentInput {
 ### 报价构造的严格度
 
 - 只读 `accepts` 中的选项；`scheme` 必须是 `exact`；`network` 经 `matchNetwork` 与 `chainIdFromNetworkField` 双重归一并必须等于 `--network`。
+- 多个 payable options 只有在安全字段（`chainId` / `asset` / `payTo` / `amount` / `domainName` / `domainVersion` / `timeoutSeconds`）完全等价时才视为一个报价；任何一项不同就 `c7.quote` fail-closed，不静默选第一个。等价选项可在别名或非安全元数据上不同。
 - 金额 / 资产 / 收款方使用与 C2 / C3 相同的别名表；别名冲突、unsafe JSON number、零金额、非十进制、越界 uint256 一律拒绝。
 - 收款方若配置了 `KITE_EXPECTED_PAY_TO` / `--expected-pay-to`，必须与报价按地址等价比较；不一致拒绝付款。
 - `extra.name` / `extra.version` 必须存在且非空；`maxTimeoutSeconds` 必须是正整数且不小于 6 秒（低于参考 facilitator 的最小剩余有效期，签出来也会被拒）。
