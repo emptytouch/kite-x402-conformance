@@ -45,6 +45,7 @@
 
 ### Fixed
 
+- **C7 链上 `authorizationState(authorizer, nonce)` 核验与 `c7.nonce` 断言**：此前 C7 只核对 `eth_getTransactionReceipt` 与 ERC-20 `Transfer` 日志，`docs/CHECKS.md` 也明确把「nonce 是否已在链上被消费」列为不检查项。这不足以证明 facilitator 用的是**本次签名的 EIP-3009 授权**：它可以从另一个资金池转出同样金额，而我们的授权仍未被消费、可被重放。只读复现：合成卖家的链上 Transfer 四项全匹配、但 `authorizationState` 返回 `false` 时，`check <url> --pay` 仍 exit 0。现新增独立 `c7.nonce` critical 断言（C7 7→8 条）：在收据与 Transfer 核验通过后，向报价资产合约发 `eth_call` 查询 `authorizationState(payer, nonce)` 的 ABI 编码；`decodeAuthorizationState()` 只接受规范 ABI bool（32 字节且仅 `0x00..00` / `0x00..01`），非规范 word、短 hex、RPC error、HTTP 非 2xx 全部 fail-closed；`c7.chain` 失败或 skip 时 `c7.nonce` 级联 skip，`c7.secrecy` 仍在级联外照常判定；`--no-chain-verify` 或无 RPC 时 CLI 仍退出 3，绝不把 skip 写成已验证；`authorizationState` 观察写入 `live` JSON 报告。同步更新 `docs/CHECKS.md` / `CLI.md` / `ARCHITECTURE.md` / `EVIDENCE.md` / `LIMITATIONS.md` / `README.md`。测试 438→455（+17）；五项非等价变异反证（nonce 恒 pass / 非规范 bool 当 true / 写死零 nonce / 收据失败仍查状态 / 移除 chain 失败级联）分别使 3 / 3 / 2 / 1 / 4 个用例变红，恢复后字节一致且全量绿。**本仓库仍无 live 记录**
 - **C7 多 payable options 歧义 fail-closed**：`c7.quote` 的契约要求「唯一、可支付的报价」，但 `readQuote()` 在多个合法选项存在时静默取 `clean[0]`。只读复现：挑战同时广告两个都合法的 `accepts`（`payTo=0x2222… / amount=1000` 与 `payTo=0x3333… / amount=2000`）时返回 `ok=true` 并选第一个，存在按非预期收款方或金额签名的风险。现对多个 clean option 比较安全字段 `chainId` / `asset` / `payTo` / `amount` / `domainName` / `domainVersion` / `timeoutSeconds`，任何一项不同即拒绝报价并列出冲突字段；等价选项（仅别名或非安全元数据不同）仍放行。新增 8 个回归测试覆盖六个安全字段分别冲突、等价多选项放行，以及冲突时不提交任何请求；变异反证：移除歧义守卫后 7 个用例变红，恢复后全绿。测试 430→438，`docs/CHECKS.md` 同步
 
 ### 边界说明

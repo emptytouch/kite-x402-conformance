@@ -25,15 +25,21 @@ function input(overrides: Partial<LivePaymentInput> = {}): LivePaymentInput {
     submission: { attempted: true, status: 200 },
     paymentResponse: { present: true, decoded: true, success: true, txHash: `0x${"ab".repeat(32)}` },
     chain: { kind: "checked", ok: true, detail: "receipt status 0x1 and matching Transfer" },
+    authorizationState: { kind: "checked", ok: true, detail: "authorizationState(payer, nonce)=true" },
     secrecy: { leakedFields: [] },
     ...overrides,
   };
 }
 
 const CHECKED: ChainObservation = { kind: "checked", ok: true, detail: "receipt status 0x1 and matching Transfer" };
+const CHECKED_AUTH_STATE: LivePaymentInput["authorizationState"] = {
+  kind: "checked",
+  ok: true,
+  detail: "authorizationState(payer, nonce)=true",
+};
 
 describe("C7 live payment verdict", () => {
-  it("a complete live attempt yields seven passes in stable order", () => {
+  it("a complete live attempt yields eight passes in stable order", () => {
     const results = checkLivePayment(input());
     expect(results.map((result) => result.id)).toEqual([...C7_ASSERTION_IDS]);
     expect(results.every((result) => result.status === "pass")).toBe(true);
@@ -48,6 +54,7 @@ describe("C7 live payment verdict", () => {
       "c7.submission": "skip",
       "c7.receipt": "skip",
       "c7.chain": "skip",
+      "c7.nonce": "skip",
       "c7.secrecy": "pass",
     });
     expect(results[0]?.detail).toContain("c2.header");
@@ -182,5 +189,40 @@ describe("C7 live payment verdict", () => {
     expect(CHECKED.kind).toBe("checked");
     const results = checkLivePayment(input());
     expect(statusMap(results)["c7.chain"]).toBe("pass");
+  });
+
+  it("an unconsumed authorization state is a critical nonce failure, not a skip", () => {
+    const results = checkLivePayment(input({
+      authorizationState: { kind: "checked", ok: false, detail: "authorizationState(payer, nonce) is false" },
+    }));
+    const map = statusMap(results);
+    expect(map["c7.chain"]).toBe("pass");
+    expect(map["c7.nonce"]).toBe("fail");
+    expect(map["c7.secrecy"]).toBe("pass");
+    expect(results.find((result) => result.id === "c7.nonce")?.detail).toContain("authorizationState");
+  });
+
+  it.each([
+    { kind: "disabled", detail: "caller disabled chain verification" },
+    { kind: "no-rpc", detail: "no confirmed RPC endpoint" },
+  ] as const)("authorizationState.kind=%s is skipped, never passed", (authorizationState) => {
+    const results = checkLivePayment(input({ authorizationState }));
+    expect(statusMap(results)["c7.nonce"]).toBe("skip");
+    expect(results.find((result) => result.id === "c7.nonce")?.detail).toContain("unavailable");
+  });
+
+  it("a failed chain assertion cascades into skipping the nonce assertion", () => {
+    const results = checkLivePayment(input({
+      chain: { kind: "checked", ok: false, detail: "no matching Transfer log" },
+      authorizationState: CHECKED_AUTH_STATE,
+    }));
+    expect(statusMap(results)["c7.chain"]).toBe("fail");
+    expect(statusMap(results)["c7.nonce"]).toBe("skip");
+  });
+
+  it("rejects a non-object authorizationState observation at the boundary", () => {
+    expect(() =>
+      checkLivePayment(input({ authorizationState: null as unknown as LivePaymentInput["authorizationState"] })),
+    ).toThrow(TypeError);
   });
 });

@@ -40,7 +40,7 @@ x402conf check <url> [options]
 - **不带 `--pay`**：只发一次 `GET`，带 `Accept: application/json`；不签名、不发交易、不改动服务端状态。
 - 带 `--pay`：在第一次 402 响应上复用同一份挑战；先跑 C2，C2 有 critical 失败就不签名不付款；报价歧义或本地 C3 自校验失败也不提交。只有全部前置通过才发第二次带签名的 `GET`。
 - 传输层失败（连不上、超时）**不**给出协议结论，直接退出码 3。提交付款时的传输失败同样退出 3，因为那意味着「没有请求到达服务」，不是卖家不合规。
-- 报告里的 `SKIP` 永远不等于通过；`--no-chain-verify` 或没有 RPC 时 `c7.chain` 是 skip，不能写成「已验证链上结算」。
+- 报告里的 `SKIP` 永远不等于通过；`--no-chain-verify` 或没有 RPC 时 `c7.chain` 与 `c7.nonce` 都是 skip，不能写成「已验证链上结算」。
 
 ### 人类可读输出
 
@@ -102,8 +102,9 @@ KITE_PAYER_PRIVATE_KEY=0x… x402conf check https://seller.example/v1/echo --pay
 4. 发第二次 `GET`，带 `PAYMENT-SIGNATURE` 头；目标是调用方给的 URL，不是挑战里 `resource.url` 自报的地址。
 5. 解析 2xx 响应里的 `PAYMENT-RESPONSE`，要求**显式 `success: true`** 与合法 32 字节 tx hash；只有 hash 没有成功标志，或 `success: "true"` 这类字符串，一律失败。
 6. 默认用已确证的 testnet RPC（或 `--rpc-url` / `KITE_RPC_URL`）先发 `eth_chainId` 确认 RPC 确实在所选 Kite 链上，再发 `eth_getTransactionReceipt`：收据 status 必须为 `0x1`，且日志中必须有一条资产合约上的 ERC-20 `Transfer`，其 `from` / `to` / `value` 与本次授权一致。只核对 status 不够——别人在同一笔交易里转账也会通过；只核对日志不够——另一条链上碰巧相同的转账也会通过。
+7. 再发 `eth_call` 查资产合约的 EIP-3009 `authorizationState(authorizer, nonce)`，参数是本地签名的付款人与本次 32 字节 nonce；只有返回规范 ABI bool `true` 才证明这张授权确实被消费，否则 `c7.nonce` 失败（facilitator 可能从其它资金池转账而令我们的签名授权仍可重放）。
 
-C7 输出 7 条 `c7.*` 断言，加在原有 10 条 C2 之后，共 17 条。JSON 报告多出 `live` 对象：
+C7 输出 8 条 `c7.*` 断言，加在原有 10 条 C2 之后，共 18 条。JSON 报告多出 `live` 对象：
 
 ```json
 {
@@ -116,14 +117,15 @@ C7 输出 7 条 `c7.*` 断言，加在原有 10 条 C2 之后，共 17 条。JSO
     "authorization": { "results": ["…14 条 C3…"] },
     "submission": { "attempted": true, "status": 200 },
     "paymentResponse": { "present": true, "decoded": true, "success": true, "txHash": "0x…" },
-    "chain": { "kind": "checked", "ok": true, "detail": "receipt status 0x1; matching Transfer log 0 in block 0x10" }
+    "chain": { "kind": "checked", "ok": true, "detail": "receipt status 0x1; matching Transfer log 0 in block 0x10" },
+    "authorizationState": { "kind": "checked", "ok": true, "detail": "authorizationState(payer, nonce)=true: the signed EIP-3009 nonce was consumed" }
   }
 }
 ```
 
 `live.authorization.results` 只有 C3 的结论字段（摘要、地址、金额、nonce），不含原始签名或完整付款头。`c7.secrecy` 会在报告生成前扫描所有可输出字段，发现私钥 / 原始签名 / 完整头就判 critical 失败。
 
-退出码：链上核验失败、收据缺失、支付请求非 2xx 都是 conformance 结论（1）；缺私钥、参数非法、请求传输失败、runner 异常，以及**没有产出链上证据**（`--no-chain-verify`、无可用 RPC）都是运行时错误（3）。C7 以「拿到链上证据」为存在意义，`c7.chain` 为 skip 时不给 CI 一个 0。显式 `--no-chain-verify` 的报告只能说明「签名、提交、拿到收据」，不能称为「链上已验证」。
+退出码：链上核验失败、授权 nonce 未消费、收据缺失、支付请求非 2xx 都是 conformance 结论（1）；缺私钥、参数非法、请求传输失败、runner 异常，以及**没有产出链上证据**（`--no-chain-verify`、无可用 RPC）都是运行时错误（3）。C7 以「拿到链上证据」为存在意义，`c7.chain` 或 `c7.nonce` 为 skip 时不给 CI 一个 0。显式 `--no-chain-verify` 的报告只能说明「签名、提交、拿到收据」，不能称为「链上已验证」。
 
 > **警告**：`--pay` 使用你自己的私钥，在真实网络上产生真实扣款。先用无余额的测试键和本地合成服务验证命令，再决定是否对真实端点执行。本仓库当前**没有** live 记录，`--pay` 的存在不等于已经发生过真实结算。
 

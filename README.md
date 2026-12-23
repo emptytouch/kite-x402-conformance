@@ -2,7 +2,7 @@
 
 对 Kite 链上的 x402 收费 API 做**黑盒一致性检查**的命令行工具。输入一个 URL，输出「这个服务是否按 x402 v2 的约定收费」。
 
-当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（7 断言）与 **C8：环境自检**（9 项），共 418 个自动化测试与 CI（含 `--reporter junit` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、读收据并核验链上 Transfer；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
+当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（8 断言）与 **C8：环境自检**（9 项），共 455 个自动化测试与 CI（含 `--reporter junit` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、读收据并核验链上 Transfer 与 `authorizationState(payer, nonce)`；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
 
 ```
 $ x402conf check http://localhost:8080/v1/echo
@@ -77,7 +77,7 @@ C1 / C4 / C5 / C7 的判定逻辑都作为库函数提供（`checkManifestConsis
 | C4 | 结算时序（无签名不转发、失败不结算、成功返收据） | 判定层 + sandbox 探针执行层已实现（`x402conf verify`，12 断言）；仅测内置合成卖家，无 live |
 | C5 | 重放与幂等（同签名 / 同键 / 换键绕过均不二次扣款） | 判定层 + sandbox 探针执行层已实现（`x402conf verify-replay`，14 断言）；仅测内置合成卖家，无 live |
 | C6 | facilitator 不可达 / 超时的错误语义矩阵 | 判定层 + sandbox 探针执行层已实现（`x402conf verify-errors`，13 断言）；`--policy 402\|5xx` 可配置期望语义；注入故障的 mock facilitator，无 live |
-| C7 | 显式 opt-in 实盘付款与结算证据 | 已实现（`x402conf check <url> --pay`，7 断言）：EIP-3009 签名、提交 `PAYMENT-SIGNATURE`、`PAYMENT-RESPONSE`、链上收据 + ERC-20 Transfer 核验；默认不启用，无 live 记录 |
+| C7 | 显式 opt-in 实盘付款与结算证据 | 已实现（`x402conf check <url> --pay`，8 断言）：EIP-3009 签名、提交 `PAYMENT-SIGNATURE`、`PAYMENT-RESPONSE`、链上收据 + ERC-20 Transfer + `authorizationState(payer, nonce)` 核验；默认不启用，无 live 记录 |
 | C8 | `doctor` 环境自检 | 已实现（`x402conf doctor`，9 项）：链配置、RPC 可达与 chainId、资产字节码、可选配置；私钥只报是否配置，不硬编码未确证端点 |
 
 命令行能力：

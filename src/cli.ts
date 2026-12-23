@@ -340,9 +340,9 @@ async function runCheck(
   const emitted = [...results, ...live.results];
   const notes = [
     "live mode: opt-in --pay with KITE_PAYER_PRIVATE_KEY; the key and raw signature are never printed",
-    live.chain.kind === "checked"
-      ? "chain verification performed against eth_getTransactionReceipt with a matching ERC-20 Transfer log"
-      : `no chain verification: ${live.chain.detail}`,
+    live.chain.kind === "checked" && live.authorizationState.kind === "checked"
+      ? "chain verification performed against eth_getTransactionReceipt, a matching ERC-20 Transfer log and authorizationState(authorizer, nonce)"
+      : `no full chain verification: ${live.chain.kind === "checked" ? live.authorizationState.detail : live.chain.detail}`,
     "a C7 pass describes this one payment attempt; it is not a security audit of the service",
     "without chain verification the command exits 3: no on-chain settlement evidence was produced",
   ];
@@ -363,6 +363,7 @@ async function runCheck(
         submission: live.submission,
         paymentResponse: live.paymentResponse,
         chain: live.chain,
+        authorizationState: live.authorizationState,
         ...(live.runnerError === undefined ? {} : { runnerError: live.runnerError }),
       },
     },
@@ -370,9 +371,14 @@ async function runCheck(
     exitCodeOverride: (summary) => {
       if (live.runnerError !== undefined) return EXIT.runtimeError;
       const verdict = exitCodeFor(summary);
-      // C7 exists to produce settlement evidence. A skipped chain check means
-      // no such evidence was produced; exiting 0 would tell CI "verified".
-      if (live.chain.kind !== "checked" && summary.fail === 0) return EXIT.runtimeError;
+      // C7 exists to produce settlement evidence. A skipped chain or nonce check
+      // means no such evidence was produced; exiting 0 would tell CI "verified".
+      if (
+        (live.chain.kind !== "checked" || live.authorizationState.kind !== "checked") &&
+        summary.fail === 0
+      ) {
+        return EXIT.runtimeError;
+      }
       return verdict;
     },
     durationMs: Date.now() - started,

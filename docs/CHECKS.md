@@ -560,7 +560,7 @@ interface LivePaymentInput {
 }
 ```
 
-### 断言表（7 条）
+### 断言表（8 条）
 
 | id | 断言 | 级别 | 失败对应的亏损场景 |
 |---|---|---|---|
@@ -570,16 +570,17 @@ interface LivePaymentInput {
 | `c7.submission` | 带 `PAYMENT-SIGNATURE` 的请求确实发出且返回 2xx | critical | 402 / 5xx 被当成「已付款」，付费内容没拿到 |
 | `c7.receipt` | `PAYMENT-RESPONSE` 解码成功、**显式 `success: true`**、且含合法 32 字节 tx hash | critical | 卖家自报「已结算」但没有任何可核验交易；只给 hash 不给成功标志同样不算证据 |
 | `c7.chain` | 链上收据 status 成功，且日志中存在资产合约上与付款人 / 收款人 / 金额一致的 ERC-20 `Transfer` | critical | 收据 hash 指向失败交易、其它人的转账或金额不符的交易；没有 RPC 时只能 skip，不算通过 |
+| `c7.nonce` | 资产合约的 `authorizationState(authorizer, nonce)` 返回规范 ABI `true`，证明本次签名的 EIP-3009 nonce 已被消费 | critical | 转账来自 facilitator 的另一个资金池、签名的授权从未上链，导致同一张授权仍可被重放；RPC 错误或非规范 ABI bool 均 fail-closed，无核验时 skip |
 | `c7.secrecy` | 私钥、原始签名与完整付款头不进入终端 / JSON / JUnit 报告 | critical | 报告被贴到 issue 或 CI 日志后，授权被他人重放 |
 
 ### 级联与 skip 规则
 
-1. `preflight` 非空或 `keyConfigured=false` → `c7.mode` 失败，其余六条全部 skip；runner 不提交任何请求。
-2. `quoteProblems` 非空 → `c7.quote` 失败，`authorization` / `submission` / `receipt` / `chain` skip；`secrecy` 仍照常判定。
-3. C3 自校验有 critical 失败、结果为空 / 全 skip、或 runner 构造与自校验抛错 → `c7.authorization` 失败，后续提交 / 收据 / 链上 skip。warning 级失败不阻断，但 critical 断言必须至少有一条且全部 pass。
-4. 提交失败或非 2xx → `c7.submission` 失败，收据与链上 skip。
-5. 收据不可解码 / 没有显式 `success: true` / `success=false` / tx hash 非法 → `c7.receipt` 失败，链上 skip。
-6. `chain.kind !== "checked"` → `c7.chain` skip，并写明是调用方关闭核验还是没有可用 RPC。**skip 永远不是 pass**：没有链上核验的报告不能称为「已验证链上结算」，CLI 在没有其它 conformance 失败时退出 3 而不是 0。
+1. `preflight` 非空或 `keyConfigured=false` → `c7.mode` 失败，其余七条全部 skip；runner 不提交任何请求。
+2. `quoteProblems` 非空 → `c7.quote` 失败，`authorization` / `submission` / `receipt` / `chain` / `nonce` skip；`secrecy` 仍照常判定。
+3. C3 自校验有 critical 失败、结果为空 / 全 skip、或 runner 构造与自校验抛错 → `c7.authorization` 失败，后续提交 / 收据 / 链上 / nonce skip。warning 级失败不阻断，但 critical 断言必须至少有一条且全部 pass。
+4. 提交失败或非 2xx → `c7.submission` 失败，收据 / 链上 / nonce skip。
+5. 收据不可解码 / 没有显式 `success: true` / `success=false` / tx hash 非法 → `c7.receipt` 失败，链上与 nonce skip。
+6. `chain.kind !== "checked"` 或 `chain.ok === false` → `c7.chain` 按 skip / fail 判定且 `c7.nonce` skip；并写明是调用方关闭核验、没有可用 RPC 还是收据未通过。**skip 永远不是 pass**：没有链上核验的报告不能称为「已验证链上结算」，CLI 在没有其它 conformance 失败时退出 3 而不是 0。
 7. `secrecy.leakedFields` 非空 → `c7.secrecy` 失败。当前实现是**检测并判 fail**，不是自动 redaction；正常数据流的终端 / JSON / JUnit 报告不会写入私钥、原始签名或完整付款头。
 
 ### 报价构造的严格度
@@ -596,11 +597,13 @@ interface LivePaymentInput {
 
 链上核验先发 `eth_chainId`，返回值必须是合法 hex 且十进制等于 `--network` 对应的 Kite chainId；错链、RPC error、非 hex 全部 fail-closed。然后 `eth_getTransactionReceipt(txHash)` 的响应按 C8 同样的严格边界校验：HTTP 非 2xx、非 JSON、JSON-RPC `error`、缺 `result`、非法结构全部 fail-closed。收据必须 `status ∈ {"0x1","0x01"}` 且 `logs` 为数组；再从日志中找一条同时满足「`address` 等于报价资产」「`topics[0]` 为 ERC-20 `Transfer(address,address,uint256)` 主题」「`topics[1]` / `topics[2]` 的后 20 字节分别等于付款人与收款人」「`data` 等于授权金额」的记录。只核对 `status` 而不核对日志，会把「同一笔交易里别人转了一笔钱」误当成自己付过款；只核对日志而不核对 RPC 的 chainId，会把「另一条链上碰巧相同的转账」误当成 Kite 上的结算。
 
-testnet 有内置已确证 RPC，默认开启链上核验；mainnet 无内置端点，未给 `KITE_RPC_URL` / `--rpc-url` 时 `c7.chain` skip。`--no-chain-verify` 可显式关闭，但报告会明确标注「没有链上核验，不构成已验证结算」。
+收据与 `Transfer` 日志匹配之后，再发 `eth_call` 到报价资产合约，calldata 为 EIP-3009 `authorizationState(address authorizer, bytes32 nonce)` 的 ABI 编码，参数必须是本次本地签名的 `payer` 与 `nonce`。返回值只允许规范 ABI bool：`0x` + 63 个 `0` + `1` 表示授权已消费，`0x` + 64 个 `0` 表示未消费；任何其它 32 字节 word、短 hex、JSON-RPC `error`、HTTP 非 2xx 全部 fail-closed。只看 `Transfer` 日志不能证明 facilitator 用的是**我们签的那张授权**——它可能从另一个资金池直接转了同样的金额，使我们的授权仍可重放；`c7.nonce` 补上这个证据链。
+
+testnet 有内置已确证 RPC，默认开启链上核验；mainnet 无内置端点，未给 `KITE_RPC_URL` / `--rpc-url` 时 `c7.chain` 与 `c7.nonce` skip。`--no-chain-verify` 可显式关闭，但报告会明确标注「没有链上核验，不构成已验证结算」。
 
 ### 明确不检查的东西
 
-私钥余额、nonce 是否已在链上被消费、facilitator 是否可信、代币合约是否真的实现了 EIP-3009、卖家拿到钱后是否交付内容——这些超出 C7 的证据边界。C7 通过只表示：这次请求确实签了、提交了、拿到收据，并且（若开启链上核验）链上确实有一笔与授权一致的转账。它不替代安全审计，也不证明服务诚实。
+私钥余额、facilitator 是否可信、代币合约是否真的实现了 EIP-3009（若未实现则 `authorizationState` 的 `eth_call` 会 fail-closed）、卖家拿到钱后是否交付内容——这些超出 C7 的证据边界。C7 通过只表示：这次请求确实签了、提交了、拿到收据，并且（若开启链上核验）链上确实有一笔与授权一致的转账且这张签名的 nonce 已被消费。它不替代安全审计，也不证明服务诚实。
 
 ## 待确认项（写在明面上，不猜）
 

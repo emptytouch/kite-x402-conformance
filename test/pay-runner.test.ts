@@ -6,16 +6,19 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
-import { concat, encodeAbiParameters, type Hex } from "viem";
+import { concat, encodeAbiParameters, encodeFunctionData, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { checkAuthorization } from "../src/checks/c3-authorization.js";
 import { TRANSFER_WITH_AUTHORIZATION_TYPES } from "../src/eip712.js";
 import {
+  AUTHORIZATION_STATE_ABI,
   buildPayment,
+  decodeAuthorizationState,
   readPaymentResponse,
   readQuote,
   runLivePayment,
+  verifyAuthorizationState,
   verifySettlement,
   type LiveFetcher,
   type LivePaymentOptions,
@@ -101,10 +104,15 @@ function rpcResponse(result: unknown): Response {
   });
 }
 
-function chainAwareRpc(receiptResult: unknown, chainHex = "0x940") {
+const AUTH_STATE_TRUE = encodeAbiParameters([{ type: "bool" }], [true]);
+const AUTH_STATE_FALSE = encodeAbiParameters([{ type: "bool" }], [false]);
+
+function chainAwareRpc(receiptResult: unknown, chainHex = "0x940", authStateResult: unknown = AUTH_STATE_TRUE) {
   return async (_url: string, init: RequestInit): Promise<Response> => {
     const body = JSON.parse(String(init.body)) as { method: string };
-    return rpcResponse(body.method === "eth_chainId" ? chainHex : receiptResult);
+    if (body.method === "eth_chainId") return rpcResponse(chainHex);
+    if (body.method === "eth_call") return rpcResponse(authStateResult);
+    return rpcResponse(receiptResult);
   };
 }
 
@@ -118,11 +126,13 @@ interface Harness {
   readonly options: LivePaymentOptions;
   readonly httpCalls: { url: string; paymentSignature?: string }[];
   readonly rpcCalls: string[];
+  readonly authStateCalls: { to: string; data: string }[];
 }
 
 function harness(overrides: Partial<LivePaymentOptions> = {}): Harness {
   const httpCalls: { url: string; paymentSignature?: string }[] = [];
   const rpcCalls: string[] = [];
+  const authStateCalls: { to: string; data: string }[] = [];
   const fetcher: LiveFetcher = async (url, init) => {
     const headers = init.headers as Record<string, string>;
     httpCalls.push({ url, ...(headers["payment-signature"] === undefined ? {} : { paymentSignature: headers["payment-signature"] }) });
@@ -142,14 +152,19 @@ function harness(overrides: Partial<LivePaymentOptions> = {}): Harness {
     nonce: () => NONCE,
     fetcher,
     rpcFetcher: async (_url, init) => {
-      const body = JSON.parse(String(init.body)) as { method: string; params: string[] };
+      const body = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
       if (body.method === "eth_chainId") return rpcResponse(network === "mainnet" ? "0x93e" : "0x940");
-      rpcCalls.push(body.params[0] ?? "");
+      if (body.method === "eth_call") {
+        const call = body.params[0] as { to: string; data: string };
+        authStateCalls.push({ to: call.to, data: call.data });
+        return rpcResponse(AUTH_STATE_TRUE);
+      }
+      rpcCalls.push(String(body.params[0] ?? ""));
       return rpcResponse(receipt());
     },
     ...overrides,
   };
-  return { options, httpCalls, rpcCalls };
+  return { options, httpCalls, rpcCalls, authStateCalls };
 }
 
 async function invokeCli(args: readonly string[], env: NodeJS.ProcessEnv = {}): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -166,7 +181,11 @@ async function invokeCli(args: readonly string[], env: NodeJS.ProcessEnv = {}): 
   }
 }
 
-async function startSeller(paidStatus: number, network = "eip155:2368"): Promise<{ server: Server; url: string; rpcUrl: string }> {
+async function startSeller(
+  paidStatus: number,
+  network = "eip155:2368",
+  authStateResult: unknown = AUTH_STATE_TRUE,
+): Promise<{ server: Server; url: string; rpcUrl: string }> {
   const server = createServer((request, response) => {
     const url = request.url ?? "";
     if (url === "/rpc" && request.method === "POST") {
@@ -174,7 +193,14 @@ async function startSeller(paidStatus: number, network = "eip155:2368"): Promise
       request.on("data", (chunk) => { body += String(chunk); });
       request.on("end", () => {
         const call = JSON.parse(body) as { method: string };
-        const result = call.method === "eth_chainId" ? (network === "eip155:2366" ? "0x93e" : "0x940") : receipt();
+        const result =
+          call.method === "eth_chainId"
+            ? network === "eip155:2366"
+              ? "0x93e"
+              : "0x940"
+            : call.method === "eth_call"
+              ? authStateResult
+              : receipt();
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
       });
@@ -365,6 +391,65 @@ describe("C7 response and chain readers", () => {
     expect(result.kind === "checked" && result.ok).toBe(false);
     if (result.kind === "checked") expect(result.detail).toContain("2366 does not match expected 2368");
   });
+
+  it("decodes only canonical ABI boolean words", () => {
+    expect(decodeAuthorizationState(AUTH_STATE_TRUE)).toBe(true);
+    expect(decodeAuthorizationState(AUTH_STATE_FALSE)).toBe(false);
+    expect(decodeAuthorizationState(`0x${"0".repeat(63)}2`)).toBe(undefined);
+    expect(decodeAuthorizationState(`0x${"f".repeat(64)}`)).toBe(undefined);
+    expect(decodeAuthorizationState("0x01")).toBe(undefined);
+    expect(decodeAuthorizationState(null)).toBe(undefined);
+  });
+
+  it("queries authorizationState with the exact asset, signer and nonce calldata", async () => {
+    const quote = happyQuote();
+    const observed: { to: string; data: string }[] = [];
+    const fetcher = async (_url: string, init: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init.body)) as { method: string; params: { to: string; data: string }[] };
+      observed.push(body.params[0]!);
+      return rpcResponse(AUTH_STATE_TRUE);
+    };
+    const result = await verifyAuthorizationState(quote.asset, PAYER, NONCE, "http://rpc.invalid", fetcher, 5000);
+    expect(result.kind).toBe("checked");
+    if (result.kind === "checked") expect(result.ok).toBe(true);
+    expect(observed).toEqual([{
+      to: quote.asset,
+      data: encodeFunctionData({
+        abi: AUTHORIZATION_STATE_ABI,
+        functionName: "authorizationState",
+        args: [PAYER, NONCE],
+      }),
+    }]);
+  });
+
+  it.each([
+    ["false", AUTH_STATE_FALSE],
+    ["non-canonical bool 0x02", `0x${"0".repeat(63)}2`],
+    ["short hex", "0x1"],
+    ["null", null],
+  ])("fails closed when authorizationState returns %s", async (_label, value) => {
+    const result = await verifyAuthorizationState(
+      ASSET,
+      PAYER,
+      NONCE,
+      "http://rpc.invalid",
+      async () => rpcResponse(value),
+      5000,
+    );
+    expect(result.kind === "checked" && result.ok).toBe(false);
+  });
+
+  it("fails closed on an RPC error or HTTP failure while reading authorizationState", async () => {
+    const rpcError = async () =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32601, message: "no method" } }), {
+        status: 200,
+      });
+    const httpError = async () => new Response("bad gateway", { status: 502 });
+    const first = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", rpcError, 5000);
+    const second = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", httpError, 5000);
+    expect(first.kind === "checked" && first.ok).toBe(false);
+    expect(second.kind === "checked" && second.ok).toBe(false);
+  });
 });
 
 describe("C7 live runner", () => {
@@ -374,7 +459,7 @@ describe("C7 live runner", () => {
     const map = Object.fromEntries(run.results.map((result) => [result.id, result.status]));
     expect(map).toEqual({
       "c7.mode": "pass", "c7.quote": "pass", "c7.authorization": "pass",
-      "c7.submission": "pass", "c7.receipt": "pass", "c7.chain": "pass", "c7.secrecy": "pass",
+      "c7.submission": "pass", "c7.receipt": "pass", "c7.chain": "pass", "c7.nonce": "pass", "c7.secrecy": "pass",
     });
     expect(httpCalls).toHaveLength(1);
     expect(httpCalls[0]?.paymentSignature).toBeDefined();
@@ -458,6 +543,55 @@ describe("C7 live runner", () => {
     const second = harness({ privateKey: "0xabc" as `0x${string}` });
     await expect(runLivePayment(second.options)).rejects.toThrow(/privateKey/);
   });
+
+  it("verifies the signed nonce on chain with the exact calldata", async () => {
+    const { options, authStateCalls } = harness();
+    const run = await runLivePayment(options);
+    expect(run.results.find((result) => result.id === "c7.nonce")?.status).toBe("pass");
+    expect(run.authorizationState.kind).toBe("checked");
+    expect(authStateCalls).toEqual([{
+      to: happyQuote().asset,
+      data: encodeFunctionData({
+        abi: AUTHORIZATION_STATE_ABI,
+        functionName: "authorizationState",
+        args: [PAYER, NONCE],
+      }),
+    }]);
+  });
+
+  it("fails c7.nonce when authorizationState is false or non-canonical, while still checking secrecy", async () => {
+    for (const state of [AUTH_STATE_FALSE, `0x${"0".repeat(63)}2`, "0x1"]) {
+      const { options } = harness({ rpcFetcher: chainAwareRpc(receipt(), "0x940", state) });
+      const run = await runLivePayment(options);
+      expect(run.results.find((result) => result.id === "c7.chain")?.status).toBe("pass");
+      expect(run.results.find((result) => result.id === "c7.nonce")?.status).toBe("fail");
+      expect(run.results.find((result) => result.id === "c7.secrecy")?.status).toBe("pass");
+      expect(run.authorizationState.kind).toBe("checked");
+      expect(run.leakedFields).toEqual([]);
+    }
+  });
+
+  it("does not query authorizationState when receipt verification fails", async () => {
+    let authCalls = 0;
+    const base = chainAwareRpc(receipt("0x0"));
+    const rpcFetcher = async (_url: string, init: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init.body)) as { method: string };
+      if (body.method === "eth_call") authCalls += 1;
+      return base(_url, init);
+    };
+    const { options } = harness({ rpcFetcher });
+    const run = await runLivePayment(options);
+    expect(run.results.find((result) => result.id === "c7.chain")?.status).toBe("fail");
+    expect(run.results.find((result) => result.id === "c7.nonce")?.status).toBe("skip");
+    expect(authCalls).toBe(0);
+  });
+
+  it("skips c7.nonce when chain verification is disabled", async () => {
+    const { options, authStateCalls } = harness({ chainVerify: false });
+    const run = await runLivePayment(options);
+    expect(run.results.find((result) => result.id === "c7.nonce")?.status).toBe("skip");
+    expect(authStateCalls).toEqual([]);
+  });
 });
 
 describe("check --pay CLI contract", () => {
@@ -476,7 +610,7 @@ describe("check --pay CLI contract", () => {
       expect(result.code).toBe(0);
       const report = JSON.parse(result.stdout) as { command: string; results: { id: string; status: string }[]; live: { chain: { kind: string } } };
       expect(report.command).toBe("check");
-      expect(report.results.filter((entry) => entry.id.startsWith("c7."))).toHaveLength(7);
+      expect(report.results.filter((entry) => entry.id.startsWith("c7."))).toHaveLength(8);
       expect(report.results.filter((entry) => entry.status === "fail")).toEqual([]);
       expect(report.live.chain.kind).toBe("checked");
       expect(result.stdout).not.toContain(KEY);
@@ -496,7 +630,29 @@ describe("check --pay CLI contract", () => {
       const report = JSON.parse(result.stdout) as { results: { id: string; status: string }[]; live: { chain: { kind: string } } };
       expect(report.live.chain.kind).toBe("disabled");
       expect(report.results.find((entry) => entry.id === "c7.chain")?.status).toBe("skip");
+      expect(report.results.find((entry) => entry.id === "c7.nonce")?.status).toBe("skip");
       expect(report.results.filter((entry) => entry.status === "fail")).toEqual([]);
+    } finally {
+      server.close();
+    }
+  }, TEST_TIMEOUT);
+
+  it("a matching Transfer with an unconsumed authorizationState exits 1", async () => {
+    const { server, url, rpcUrl } = await startSeller(200, "eip155:2368", AUTH_STATE_FALSE);
+    try {
+      const result = await invokeCli(
+        ["check", url, "--pay", "--rpc-url", rpcUrl, "--reporter", "json"],
+        { KITE_PAYER_PRIVATE_KEY: KEY },
+      );
+      expect(result.code).toBe(1);
+      const report = JSON.parse(result.stdout) as {
+        results: { id: string; status: string }[];
+        live: { chain: { kind: string }; authorizationState: { kind: string; ok?: boolean } };
+      };
+      expect(report.results.find((entry) => entry.id === "c7.chain")?.status).toBe("pass");
+      expect(report.results.find((entry) => entry.id === "c7.nonce")?.status).toBe("fail");
+      expect(report.live.authorizationState.kind).toBe("checked");
+      expect(result.stdout).not.toContain(KEY);
     } finally {
       server.close();
     }

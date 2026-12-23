@@ -17,7 +17,7 @@
 | C5 重放与幂等（判定层 + sandbox runner） | ✅ 已实现 | `checkReplayIdempotency` 纯函数 14 断言；`x402conf verify-replay` 用独立 mock upstream / facilitator / cache 日志产生三场景观测。**只测内置合成卖家，不读链上 `authorizationState`** |
 | C6 facilitator 错误语义矩阵 + `verify-errors` | ✅ 已实现 | `src/checks/c6-facilitator-errors.ts` 13 断言 + 可控故障 facilitator；`--policy 402\|5xx` 可配置；**只测内置合成卖家与注入故障的 mock，不连真实 facilitator** |
 | `doctor` 环境自检 | ✅ 已实现 | `x402conf doctor` 检查 chainId / RPC / 资产字节码 / 配置；私钥只报是否设置；**只在提供 RPC URL 时探测链上事实** |
-| `--pay` 实盘模式（C7，7 条断言） | ✅ 已实现 | `check <url> --pay` 显式 opt-in；签 EIP-3009、提交 `PAYMENT-SIGNATURE`、读 `PAYMENT-RESPONSE`、默认核验 `eth_getTransactionReceipt` 与 ERC-20 `Transfer`。私钥只从环境变量读，报告不落任何机密。**本仓库仍无 live 记录** |
+| `--pay` 实盘模式（C7，8 条断言） | ✅ 已实现 | `check <url> --pay` 显式 opt-in；签 EIP-3009、提交 `PAYMENT-SIGNATURE`、读 `PAYMENT-RESPONSE`、默认核验 `eth_getTransactionReceipt`、ERC-20 `Transfer` 与 `authorizationState(payer, nonce)`。私钥只从环境变量读，报告不落任何机密。**本仓库仍无 live 记录** |
 | `probes/`（周期探测）、SARIF reporter | ❌ 未实现 | 仅规划，未落空壳代码；JUnit 已实现 |
 
 ## 模拟与真实的分界
@@ -35,7 +35,7 @@
 - 内置 mock facilitator 对任何 `/settle` 调用都返回 200：C4 检验的是**卖家是否在正确时点调用结算**，不是 facilitator 是否批准结算，也不检验交易是否上链。
 - `x402conf doctor` 只在拿到 RPC URL 时发 `eth_chainId` / `eth_getCode`：前者的十进制值必须等于所选网络的 chainId，后者只判断是否有字节码。它不查询余额、不调用 facilitator、不签名、不广播。mainnet 的 RPC / 浏览器地址在本构建中未确证，`doctor` 报 warning 而不是填入猜测值；可通过 `KITE_RPC_URL` 或 `--rpc-url` 显式提供。私钥是否存在只以布尔量报告，值永不写入 JSON / JUnit / 终端输出。
 - C6 的故障是**注入**的：mock facilitator 对不可达场景直接断开 socket，对超时场景延迟到卖家超时之后。真实 facilitator 的故障模式（部分响应、错误码语义、重试）不在 C6 覆盖内；`--policy` 由调用方声明期望，工具不判断 402 与 5xx 哪种"更正确"。
-- `check <url> --pay` 确实会读取 `KITE_PAYER_PRIVATE_KEY`、本地签名并向目标 URL 提交，也会在默认配置下读链上收据；它是本工具唯一可能花费真实资金的路径。但 C7 通过只表示**这一次**请求的签名、收据与链上转账一致；它不验证卖家是否交付内容、facilitator 是否可信、代币是否真的实现了 EIP-3009、nonce 是否此前已被消费，也不做任何安全审计。`--no-chain-verify` 或无 RPC 时 `c7.chain` 是 skip，报告绝不把它写成「链上已验证」。
+- `check <url> --pay` 确实会读取 `KITE_PAYER_PRIVATE_KEY`、本地签名并向目标 URL 提交，也会在默认配置下读链上收据与 `authorizationState(payer, nonce)`；它是本工具唯一可能花费真实资金的路径。但 C7 通过只表示**这一次**请求的签名、收据、链上转账与本次 nonce 消费一致；它不验证卖家是否交付内容、facilitator 是否可信、代币是否真的实现了 EIP-3009（未实现时 `eth_call` 会 fail-closed），也不做任何安全审计。`--no-chain-verify` 或无 RPC 时 `c7.chain` 与 `c7.nonce` 都是 skip，报告绝不把它写成「链上已验证」。
 - 目前**没有**任何真实链上结算记录。若后续产生，必须写入 `docs/EVIDENCE.md` 并附可点开的交易链接；在此之前，任何「已验证真实结算」的说法都不成立。`verify` / `verify-replay` 通过只意味着「在 sandbox 观测下时序或重放防护正确」，不意味着被测对象是真实服务、也不意味着观测来自真实结算。
 
 ## 未确证的信息

@@ -15,6 +15,10 @@ export type ChainObservation =
   | { readonly kind: "disabled" | "no-rpc"; readonly detail: string }
   | { readonly kind: "checked"; readonly ok: boolean; readonly detail: string };
 
+export type AuthorizationStateObservation =
+  | { readonly kind: "disabled" | "no-rpc"; readonly detail: string }
+  | { readonly kind: "checked"; readonly ok: boolean; readonly detail: string };
+
 export interface SubmissionObservation {
   readonly attempted: boolean;
   readonly status: number | null;
@@ -44,6 +48,8 @@ export interface LivePaymentInput {
   readonly submission: SubmissionObservation;
   readonly paymentResponse: PaymentResponseObservation;
   readonly chain: ChainObservation;
+  /** On-chain EIP-3009 authorizationState(authorizer, nonce) for the exact signed nonce. */
+  readonly authorizationState: AuthorizationStateObservation;
   /** Field names in which the runner found secret material. */
   readonly secrecy: { readonly leakedFields: readonly string[] };
 }
@@ -55,6 +61,7 @@ const ID = {
   submission: "c7.submission",
   receipt: "c7.receipt",
   chain: "c7.chain",
+  nonce: "c7.nonce",
   secrecy: "c7.secrecy",
 } as const;
 
@@ -65,6 +72,7 @@ const ORDER = [
   ID.submission,
   ID.receipt,
   ID.chain,
+  ID.nonce,
   ID.secrecy,
 ] as const;
 
@@ -75,6 +83,7 @@ const TITLES: Record<string, string> = {
   [ID.submission]: "the paid request was submitted and returned 2xx",
   [ID.receipt]: "PAYMENT-RESPONSE proves a successful on-chain transaction",
   [ID.chain]: "the chain receipt matches the payer, payee, asset and amount",
+  [ID.nonce]: "the on-chain authorization state proves this exact signer and nonce were consumed",
   [ID.secrecy]: "private key and signature never enter the report",
 };
 
@@ -129,6 +138,9 @@ function throwIfInvalid(input: LivePaymentInput): void {
   }
   if (input.chain === null || typeof input.chain !== "object") {
     throw new TypeError("checkLivePayment: chain must be an object");
+  }
+  if (input.authorizationState === null || typeof input.authorizationState !== "object") {
+    throw new TypeError("checkLivePayment: authorizationState must be an object");
   }
   if (!Array.isArray(input.secrecy?.leakedFields)) {
     throw new TypeError("checkLivePayment: secrecy.leakedFields must be an array");
@@ -299,6 +311,29 @@ export function checkLivePayment(input: LivePaymentInput): CheckResult[] {
     );
   } else {
     results.push(skip(ID.chain, TITLES[ID.chain] ?? ID.chain, `on-chain verification unavailable: ${chain.detail}`, "critical"));
+  }
+  if (chain.kind !== "checked" || !chain.ok) {
+    skipAfter(results, ID.chain, "no verified chain receipt; no authorization-state check is meaningful");
+    return withSecrecy(results, input.secrecy.leakedFields);
+  }
+
+  // ------------------------------------------------------------------- nonce
+  const authorizationState = input.authorizationState;
+  if (authorizationState.kind === "checked") {
+    results.push(
+      authorizationState.ok
+        ? pass(ID.nonce, TITLES[ID.nonce] ?? ID.nonce, authorizationState.detail, "critical")
+        : fail(ID.nonce, TITLES[ID.nonce] ?? ID.nonce, authorizationState.detail, "critical"),
+    );
+  } else {
+    results.push(
+      skip(
+        ID.nonce,
+        TITLES[ID.nonce] ?? ID.nonce,
+        `on-chain authorization-state verification unavailable: ${authorizationState.detail}`,
+        "critical",
+      ),
+    );
   }
 
   // ----------------------------------------------------------------- secrecy

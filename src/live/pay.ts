@@ -14,6 +14,7 @@
  */
 
 import {
+  encodeFunctionData,
   getAddress,
   hexToBigInt,
   isAddress,
@@ -26,6 +27,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { checkAuthorization } from "../checks/c3-authorization.js";
 import {
   checkLivePayment,
+  type AuthorizationStateObservation,
   type ChainObservation,
   type LivePaymentInput,
   type PaymentResponseObservation,
@@ -148,6 +150,7 @@ export interface LivePaymentResult {
   readonly submission: SubmissionObservation;
   readonly paymentResponse: PaymentResponseObservation;
   readonly chain: ChainObservation;
+  readonly authorizationState: AuthorizationStateObservation;
   /** Transport / runner failure: the CLI maps this to exit 3, not a seller verdict. */
   readonly runnerError: string | undefined;
   readonly leakedFields: readonly string[];
@@ -567,6 +570,85 @@ export async function verifySettlement(
   };
 }
 
+export const AUTHORIZATION_STATE_ABI = [
+  {
+    type: "function",
+    name: "authorizationState",
+    stateMutability: "view",
+    inputs: [
+      { name: "authorizer", type: "address" },
+      { name: "nonce", type: "bytes32" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+  },
+] as const;
+
+/**
+ * Strict ABI bool decoding. Solidity encodes `false` as 32 zero bytes and
+ * `true` as 31 zero bytes followed by 0x01; a non-canonical word such as
+ * 0x...02 is not a valid boolean and must never be read as "consumed".
+ */
+export function decodeAuthorizationState(result: unknown): boolean | undefined {
+  if (typeof result !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(result)) return undefined;
+  const word = result.slice(2);
+  if (word === "0".repeat(64)) return false;
+  if (word === `${"0".repeat(63)}1`) return true;
+  return undefined;
+}
+
+/**
+ * EIP-3009 `authorizationState(address authorizer, bytes32 nonce)` tells
+ * whether the exact signed authorization was consumed on chain. A matching
+ * ERC-20 Transfer log alone cannot prove that the facilitator used *our*
+ * signed nonce: it could have transferred from a different pool while our
+ * authorization remained reusable (and therefore replayable).
+ */
+export async function verifyAuthorizationState(
+  asset: Hex,
+  payer: Hex,
+  nonce: Hex,
+  rpcUrl: string,
+  fetcher: LiveRpcFetcher,
+  timeoutMs: number,
+): Promise<AuthorizationStateObservation> {
+  if (!isAddress(asset) || !isAddress(payer) || !/^0x[0-9a-fA-F]{64}$/.test(nonce)) {
+    return { kind: "checked", ok: false, detail: "invalid authorizationState arguments" };
+  }
+  const data = encodeFunctionData({
+    abi: AUTHORIZATION_STATE_ABI,
+    functionName: "authorizationState",
+    args: [payer, nonce],
+  });
+  const call = await rpcCall(rpcUrl, "eth_call", [{ to: asset, data }, "latest"], fetcher, timeoutMs);
+  if (!call.ok) {
+    return {
+      kind: "checked",
+      ok: false,
+      detail: `cannot read authorizationState: ${call.error ?? "RPC call failed"}`,
+    };
+  }
+  const consumed = decodeAuthorizationState(call.result);
+  if (consumed === undefined) {
+    return {
+      kind: "checked",
+      ok: false,
+      detail: `authorizationState returned a non-canonical ABI bool: ${JSON.stringify(call.result)}`,
+    };
+  }
+  if (!consumed) {
+    return {
+      kind: "checked",
+      ok: false,
+      detail: "authorizationState(payer, nonce) is false: this signed nonce was not consumed by settlement",
+    };
+  }
+  return {
+    kind: "checked",
+    ok: true,
+    detail: "authorizationState(payer, nonce)=true: the signed EIP-3009 nonce was consumed",
+  };
+}
+
 function secretLeaks(
   reportable: unknown,
   secrets: readonly (string | undefined)[],
@@ -670,30 +752,38 @@ export async function runLivePayment(options: LivePaymentOptions): Promise<LiveP
   const paymentResponse = readPaymentResponse(responseHeader);
 
   let chain: ChainObservation;
+  let authorizationState: AuthorizationStateObservation;
   if (options.chainVerify === false) {
-    chain = { kind: "disabled", detail: "caller disabled chain verification (--no-chain-verify)" };
+    const detail = "caller disabled chain verification (--no-chain-verify)";
+    chain = { kind: "disabled", detail };
+    authorizationState = { kind: "disabled", detail };
   } else if (quote === undefined || paymentResponse.txHash === null || !paymentResponse.success) {
     chain = { kind: "no-rpc", detail: "no trustworthy transaction hash to verify" };
+    authorizationState = { kind: "no-rpc", detail: "no trustworthy settlement to check authorization state against" };
   } else {
     const rpcUrl =
       options.rpcUrl ??
       (options.network === "testnet" ? (KITE_NETWORKS.testnet.rpcUrl ?? undefined) : undefined);
     if (rpcUrl === undefined) {
-      chain = {
-        kind: "no-rpc",
-        detail: `no confirmed RPC endpoint for ${KITE_NETWORKS[options.network].caip2}; supply KITE_RPC_URL or --rpc-url`,
-      };
+      const detail = `no confirmed RPC endpoint for ${KITE_NETWORKS[options.network].caip2}; supply KITE_RPC_URL or --rpc-url`;
+      chain = { kind: "no-rpc", detail };
+      authorizationState = { kind: "no-rpc", detail };
     } else {
       const rpcFetcher = options.rpcFetcher ?? ((url, init) => fetch(url, init));
+      const payer = built?.signer ?? ("" as Hex);
       chain = await verifySettlement(
         paymentResponse.txHash,
         quote,
-        built?.signer ?? ("" as Hex),
+        payer,
         rpcUrl,
         rpcFetcher,
         timeoutMs,
         KITE_NETWORKS[options.network].chainId,
       );
+      authorizationState =
+        chain.kind === "checked" && chain.ok && built !== undefined
+          ? await verifyAuthorizationState(quote.asset, payer, nonce, rpcUrl, rpcFetcher, timeoutMs)
+          : { kind: "no-rpc", detail: "the chain receipt did not verify; no authorization-state check was performed" };
     }
   }
 
@@ -704,6 +794,7 @@ export async function runLivePayment(options: LivePaymentOptions): Promise<LiveP
     submission,
     paymentResponse,
     chain,
+    authorizationState,
     runnerError,
   };
   const leaked = secretLeaks(reportable, [options.privateKey, built?.signature, built?.header]);
@@ -715,6 +806,7 @@ export async function runLivePayment(options: LivePaymentOptions): Promise<LiveP
     submission,
     paymentResponse,
     chain,
+    authorizationState,
     secrecy: { leakedFields: leaked },
   };
 
@@ -726,6 +818,7 @@ export async function runLivePayment(options: LivePaymentOptions): Promise<LiveP
     submission,
     paymentResponse,
     chain,
+    authorizationState,
     runnerError,
     leakedFields: leaked,
   };
