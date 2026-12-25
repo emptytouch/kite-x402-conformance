@@ -32,7 +32,8 @@ kite-x402-conformance/
 │  ├─ live/
 │  │  └─ pay.ts               # C7 runner：报价、EIP-3009 签名、HTTP 提交、收据与链上核验、脱敏
 │  ├─ report/
-│  │  └─ junit.ts             # JUnit XML serializer（转义、pass/fail/skip 映射）
+│  │  ├─ junit.ts             # JUnit XML serializer（转义、pass/fail/skip 映射）
+│  │  └─ sarif.ts             # SARIF 2.1.0 serializer（fail→finding、skip→skippedChecks、Unicode 清洗）
 │  └─ sandbox/
 │     ├─ mock-services.ts     # 独立 mock upstream / facilitator / cache，各自持有请求日志
 │     ├─ seller.ts            # C4 被测合成卖家，可注入 6 种结算时序缺陷
@@ -83,6 +84,7 @@ kite-x402-conformance/
 | `probes/facilitator-errors.ts` | C6 runner：启动故障 facilitator + 合成卖家，从 mock 日志生成四场景观测 | 判定断言、报告输出 |
 | `probes/environment.ts` | C8 runner：`eth_chainId` / `eth_getCode` 只读探针，fetcher 可注入 | 判定断言、签名、广播 |
 | `report/junit.ts` | 把 CheckResult 序列化为 JUnit XML，转义所有服务可控文本 | 改变 verdict / 退出码 |
+| `report/sarif.ts` | 把 CheckResult 序列化为 SARIF 2.1.0 finding 日志，`skip` 写 `skippedChecks`，清洗非法 Unicode 与服务可控文本 | 改变 verdict / 退出码 |
 | `probes/settlement-order.ts` | C4 runner：启动 sandbox、顺序发四个探针、从 mock 日志生成观测 | 判定断言（交给 checks）、报告输出 |
 | `probes/replay.ts` | C5 runner：三场景各两次尝试，从三组 mock 日志生成观测；规范化矛盾并保留原始证据 | 判定断言、报告输出 |
 | `sandbox/mock-services.ts` | 独立 mock upstream / facilitator / cache；各自持有可 drain 的请求日志 | 判定合规性 |
@@ -265,13 +267,14 @@ npm publish --access public
 
 ## 扩展点
 
-`probes/` 已落地两个 runner（`settlement-order.ts`、`replay.ts`），但都只覆盖内置 sandbox，不是通用周期探测器。`reporters/` 仍未落任何空壳代码，避免出现「目录里有文件，跑起来是 not implemented」：
+`probes/` 已落地两个 runner（`settlement-order.ts`、`replay.ts`），但都只覆盖内置 sandbox，不是通用周期探测器。`report/` 已落地 JUnit XML 与 SARIF 2.1.0 两种序列化器，没有未实现的空壳文件：
 
 | 层 | 当前状态 | 后续职责 / 触发条件 |
 |---|---|---|
 | `probes/settlement-order.ts` | ✅ 已实现 | C4 sandbox 四探针；接真实服务需要对方指向同一组 mock 或提供等价遥测 |
 | `probes/replay.ts` | ✅ 已实现 | C5 sandbox 三场景×两次尝试；接真实服务需要等价遥测与链上 `authorizationState` |
 | `probes/` 周期探测 | ❌ 未实现 | 可用性、结算成功率的长期时序数据；C1 探针稳定后再做 |
-| `reporters/` | ❌ 未实现 | JUnit XML、SARIF、HTML；有 CI 消费者提出需求后 |
+| `report/junit.ts` / `report/sarif.ts` | ✅ 已实现 | 只序列化 verdict，不改退出码；HTML 报告暂无需求 |
+| `report/` HTML 输出 | ❌ 未实现 | 仅规划，未落空壳代码 |
 
 新增层时保持同样的约束：纯函数优先、不读环境、失败必须显式。

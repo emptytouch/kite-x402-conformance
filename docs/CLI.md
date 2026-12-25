@@ -447,7 +447,7 @@ re-encoded: eyJ4NDAyVmVyc2lvbiI6MiwiYWNjZXB0cyI6W119
 
 ```text
 x402conf verify-errors [--policy 402|5xx] [--defect <mode>] [--timeout <ms>]
-                       [--reporter terminal|json|junit|--json]
+                       [--reporter terminal|json|junit|sarif|--json]
 ```
 
 C6 把 facilitator 的四种失败（`verify` / `settle` 各自的不可达与超时）注入到独立 mock 服务，合成卖家对一个健康 facilitator 之外的依赖做出响应。检查 13 条断言：每场景的状态是否符合 `--policy`、是否把付费上游内容转发给客户端、是否发生了结算。
@@ -470,7 +470,7 @@ x402conf verify-errors --defect settle-on-error --json     # 期望 exit=1，四
 
 ```text
 x402conf doctor [--timeout <ms>] [--rpc-url <url>] [--asset-address <address>]
-                [--reporter terminal|json|junit|--json]
+                [--reporter terminal|json|junit|sarif|--json]
 ```
 
 C8 环境自检：检查网络名、内置端点是否已确证、RPC 可达性与 `eth_chainId` 返回值、资产地址是否有字节码、以及 facilitator / 收款方 / 私钥是否配置。
@@ -495,21 +495,26 @@ KITE_NETWORK=mainnet x402conf doctor --rpc-url <your-rpc> --reporter junit > x40
 
 ## 输出格式 `--reporter`
 
-所有产出判定结论的命令（`check` 含 `--pay` / `authorize` / `verify` / `verify-replay` / `verify-errors` / `verify-manifest` / `doctor`）都支持 `--reporter <terminal|json|junit>`，默认 `terminal`：
+所有产出判定结论的命令（`check` 含 `--pay` / `authorize` / `verify` / `verify-replay` / `verify-errors` / `verify-manifest` / `doctor`）都支持 `--reporter <terminal|json|junit|sarif>`，默认 `terminal`：
 
 | 值 | 输出 | 用途 |
 |---|---|---|
 | `terminal` | 人类可读彩色报告 | 本地调试 |
 | `json` | 单个 JSON 对象，含 `summary` / `results` 与命令特定证据 | 自定义 CI 消费 |
 | `junit` | JUnit XML（`testsuites` → `testsuite` → `testcase`） | GitHub Actions / GitLab / Jenkins 直接解析 |
+| `sarif` | SARIF 2.1.0 JSON 日志（`runs[0].results` 为 finding） | GitHub Code Scanning / 静态分析平台消费 |
 
 `--json` 保留为 `--reporter json` 的别名；两者同时给出且互相冲突时退出码 3，不会静默选一种格式（避免 CI 按 JSON 解析却拿到 XML）。`--reporter bogus` 同样退出 3，不产出任何报告。
 
-**reporter 不影响结论**：同一组 `results` 在三种格式下退出码完全一致。JUnit 里 `pass` → 空 `testcase`，`fail` → `<failure type="critical|warning">`，`skip` → `<skipped>`（skip 永不计入 pass），`tests` / `failures` / `errors` / `skipped` 计数与终端报告一致。所有服务可控文本（标题、详情、target、notes）都做 XML 转义并剔除 XML 1.0 非法控制字符，挑战方不能用恶意 detail 注入假通过用例。`time` 属性按实测耗时输出（秒，三位小数），未测时不输出。sandbox 与「无 live 结算」的声明写入 `<system-out>`，机器解析后仍可复核能力边界。
+**reporter 不影响结论**：同一组 `results` 在四种格式下退出码完全一致。JUnit 里 `pass` → 空 `testcase`，`fail` → `<failure type="critical|warning">`，`skip` → `<skipped>`（skip 永不计入 pass），`tests` / `failures` / `errors` / `skipped` 计数与终端报告一致。所有服务可控文本（标题、详情、target、notes）都做 XML 转义并剔除 XML 1.0 非法控制字符，挑战方不能用恶意 detail 注入假通过用例。`time` 属性按实测耗时输出（秒，三位小数），未测时不输出。sandbox 与「无 live 结算」的声明写入 `<system-out>`，机器解析后仍可复核能力边界。
+
+SARIF 模式是 **finding 格式**而非逐条用例清单：只把 `fail` 输出为 finding，`critical` 映射 `level: "error"`、`warning` 映射 `level: "warning"`；`pass` 不生成 finding，`skip` 显式写入 `run.properties.skippedChecks`，因此未判定的断言不会被误读成通过。`run.properties.summary` 给出 `total / passed / failed / skipped`，并附 `command / target / network / notes / durationMs`（未测耗时则省略）。`tool.driver.rules` 只从自有 `CheckResult.id` / `title` 生成，绝不从服务可控 `detail` 推导规则；所有动态文本经 `sanitizeSarifText()` 剔除 C0 控制字符（保留 tab / LF / CR）、孤立 surrogate 与 U+FFFE / U+FFFF，防止挑战方注入非法 Unicode 破坏下游解析器。SARIF 中的 finding 表示「conformance 断言失败」，不是漏洞扫描结论，也不改变退出码。
 
 ```bash
 x402conf verify --reporter junit > x402-c4.xml
 x402conf verify --defect bad-receipt --reporter junit > x402-c4-negative.xml   # 期望 exit=1
+x402conf verify --reporter sarif > x402-c4.sarif
+x402conf verify --defect bad-receipt --reporter sarif > x402-c4-negative.sarif # 期望 exit=1
 x402conf verify-manifest --manifest manifest.json --base-url https://api.example.com --reporter junit > x402-c1.xml
 ```
 

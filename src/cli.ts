@@ -8,6 +8,7 @@ import { isAddress } from "viem";
 import { checkAuthorization } from "./checks/c3-authorization.js";
 import { ERROR_POLICIES, type ErrorPolicy } from "./checks/c6-facilitator-errors.js";
 import { formatJUnitReport } from "./report/junit.js";
+import { formatSarifReport } from "./report/sarif.js";
 import { parseManifest } from "./manifest.js";
 import { runManifestProbes } from "./probes/manifest.js";
 import { checkChallenge } from "./checks/c2-challenge.js";
@@ -71,8 +72,8 @@ function exitCodeForAuthorization(summary: Summary, results: readonly CheckResul
     : EXIT.ok;
 }
 
-type Reporter = "terminal" | "json" | "junit";
-const REPORTERS: readonly Reporter[] = ["terminal", "json", "junit"];
+type Reporter = "terminal" | "json" | "junit" | "sarif";
+const REPORTERS: readonly Reporter[] = ["terminal", "json", "junit", "sarif"];
 
 interface ReporterOptions {
   readonly json?: boolean;
@@ -181,11 +182,24 @@ function emit(input: EmitInput): number {
         durationMs: input.durationMs,
       }),
     );
+  } else if (input.reporter === "sarif") {
+    console.log(
+      formatSarifReport({
+        tool: "x402conf",
+        version: VERSION,
+        command: input.command,
+        target: input.target,
+        network: networkByName(input.network).caip2,
+        results: input.results,
+        notes: input.notes,
+        durationMs: input.durationMs,
+      }),
+    );
   } else {
     printHuman(input.target, input.network, input.results, input.notes);
   }
   // The reporter never influences the verdict: the same results produce the
-  // same exit code in terminal, JSON and JUnit modes.
+  // same exit code in terminal, JSON, JUnit and SARIF modes.
   return input.exitCodeOverride === undefined ? exitCodeFor(summary) : input.exitCodeOverride(summary);
 }
 

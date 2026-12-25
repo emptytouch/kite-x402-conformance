@@ -12,13 +12,14 @@
 | 配置校验（环境变量 + 地址格式） | ✅ 已实现 | 非法值启动即失败 |
 | JSON 输出（stdout） | ✅ 已实现 | `--json` / `--reporter json`，未写文件 |
 | JUnit XML 输出（stdout） | ✅ 已实现 | `--reporter junit`，五个判定命令共用；不含 sandbox 原始日志，证据以 `<system-out>` 声明与 JSON 报告互补 |
+| SARIF 2.1.0 输出（stdout） | ✅ 已实现 | `--reporter sarif`，五个判定命令共用；`fail` → finding、`skip` → `run.properties.skippedChecks`，只表示判定结论不是漏洞扫描结果，不含 sandbox 原始日志 |
 | C1 清单一致性（判定层 + 清单解析 + HTTP 探针） | ✅ 已实现 | `src/manifest.ts` 解析 JSON / 受限 YAML，`src/probes/manifest.ts` 对真实端点发 402 探针；**不发付款、不结算、不读链**，清单真实性由来源标记而非密码学验证 |
 | C4 结算时序（判定层 + sandbox runner） | ✅ 已实现 | `checkSettlementOrder` 纯函数 12 断言；`x402conf verify` 用独立 mock 日志产生四探针观测。**只测内置合成卖家，不连真实服务** |
 | C5 重放与幂等（判定层 + sandbox runner） | ✅ 已实现 | `checkReplayIdempotency` 纯函数 14 断言；`x402conf verify-replay` 用独立 mock upstream / facilitator / cache 日志产生三场景观测。**只测内置合成卖家，不读链上 `authorizationState`** |
 | C6 facilitator 错误语义矩阵 + `verify-errors` | ✅ 已实现 | `src/checks/c6-facilitator-errors.ts` 13 断言 + 可控故障 facilitator；`--policy 402\|5xx` 可配置；**只测内置合成卖家与注入故障的 mock，不连真实 facilitator** |
 | `doctor` 环境自检 | ✅ 已实现 | `x402conf doctor` 检查 chainId / RPC / 资产字节码 / 配置；私钥只报是否设置；**只在提供 RPC URL 时探测链上事实** |
 | `--pay` 实盘模式（C7，8 条断言） | ✅ 已实现 | `check <url> --pay` 显式 opt-in；签 EIP-3009、提交 `PAYMENT-SIGNATURE`、读 `PAYMENT-RESPONSE`、默认核验 `eth_getTransactionReceipt`、ERC-20 `Transfer` 与 `authorizationState(payer, nonce)`。私钥只从环境变量读，报告不落任何机密。**本仓库仍无 live 记录** |
-| `probes/`（周期探测）、SARIF reporter | ❌ 未实现 | 仅规划，未落空壳代码；JUnit 已实现 |
+| `probes/`（周期探测） | ❌ 未实现 | 仅规划，未落空壳代码；JUnit 与 SARIF 已实现 |
 
 ## 模拟与真实的分界
 

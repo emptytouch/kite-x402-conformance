@@ -2,7 +2,7 @@
 
 对 Kite 链上的 x402 收费 API 做**黑盒一致性检查**的命令行工具。输入一个 URL，输出「这个服务是否按 x402 v2 的约定收费」。
 
-当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（8 断言）与 **C8：环境自检**（9 项），共 455 个自动化测试与 CI（含 `--reporter junit` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、读收据并核验链上 Transfer 与 `authorizationState(payer, nonce)`；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
+当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（8 断言）与 **C8：环境自检**（9 项），共 468 个自动化测试与 CI（含 `--reporter junit` / `--reporter sarif` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、读收据并核验链上 Transfer 与 `authorizationState(payer, nonce)`；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
 
 ```
 $ x402conf check http://localhost:8080/v1/echo
@@ -94,7 +94,7 @@ C1 / C4 / C5 / C7 的判定逻辑都作为库函数提供（`checkManifestConsis
 | `x402conf networks` | 列出内置 Kite 网络与端点确证状态 |
 | `x402conf decode <value>` | 解码 `PAYMENT-*` 头，便于排障 |
 
-报告格式：`--reporter terminal|json|junit`（默认 terminal，`--json` 是 json 别名）。JUnit 模式把 pass/fail/skip 映射为 `testcase` / `failure` / `skipped`，服务可控文本全部 XML 转义，退出码与另外两种格式一致。
+报告格式：`--reporter terminal|json|junit|sarif`（默认 terminal，`--json` 是 json 别名）。JUnit 模式把 pass/fail/skip 映射为 `testcase` / `failure` / `skipped`，服务可控文本全部 XML 转义；SARIF 2.1.0 模式只把 `fail` 输出为 finding（`critical` → `error`，`warning` → `warning`），`skip` 记入 `run.properties.skippedChecks` 而不当作通过。四种格式退出码完全一致；私钥、原始签名与完整付款头永不进入任何报告。
 
 明确不做（Non-goals）：不实现 facilitator，不托管资金，不做 Web UI，不替代安全审计。**默认不在 CI 中发送真实交易**；只有调用方显式加 `--pay` 并提供自己的私钥时才付款。
 
