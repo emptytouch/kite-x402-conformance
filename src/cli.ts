@@ -355,7 +355,7 @@ async function runCheck(
   const notes = [
     "live mode: opt-in --pay with KITE_PAYER_PRIVATE_KEY; the key and raw signature are never printed",
     live.chain.kind === "checked" && live.authorizationState.kind === "checked"
-      ? "chain verification performed against eth_getTransactionReceipt, a matching ERC-20 Transfer log and authorizationState(authorizer, nonce)"
+      ? "chain verification performed against eth_getTransactionReceipt (transactionHash, to, status, ERC-20 Transfer log and block number) and authorizationState(authorizer, nonce) at the settlement block"
       : `no full chain verification: ${live.chain.kind === "checked" ? live.authorizationState.detail : live.chain.detail}`,
     "a C7 pass describes this one payment attempt; it is not a security audit of the service",
     "without chain verification the command exits 3: no on-chain settlement evidence was produced",

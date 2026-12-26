@@ -13,7 +13,13 @@ import { fail, pass, skip, type CheckLevel, type CheckResult } from "./types.js"
 
 export type ChainObservation =
   | { readonly kind: "disabled" | "no-rpc"; readonly detail: string }
-  | { readonly kind: "checked"; readonly ok: boolean; readonly detail: string };
+  | {
+      readonly kind: "checked";
+      readonly ok: boolean;
+      readonly detail: string;
+      /** Canonical hex block number of the verified receipt; required for a successful check. */
+      readonly blockNumber?: string;
+    };
 
 export type AuthorizationStateObservation =
   | { readonly kind: "disabled" | "no-rpc"; readonly detail: string }
@@ -82,8 +88,8 @@ const TITLES: Record<string, string> = {
   [ID.authorization]: "the locally built payment passes every C3 assertion before submission",
   [ID.submission]: "the paid request was submitted and returned 2xx",
   [ID.receipt]: "PAYMENT-RESPONSE proves a successful on-chain transaction",
-  [ID.chain]: "the chain receipt matches the payer, payee, asset and amount",
-  [ID.nonce]: "the on-chain authorization state proves this exact signer and nonce were consumed",
+  [ID.chain]: "the chain receipt matches this transaction, payer, payee, asset and amount",
+  [ID.nonce]: "the on-chain authorization state proves this exact signer and nonce were consumed by the settlement",
   [ID.secrecy]: "private key and signature never enter the report",
 };
 

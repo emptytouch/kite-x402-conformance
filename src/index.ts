@@ -24,5 +24,6 @@ export * from "./probes/replay.js";
 export * from "./probes/facilitator-errors.js";
 export * from "./probes/environment.js";
 export * from "./live/pay.js";
+export * from "./report/sanitize.js";
 export * from "./report/junit.js";
 export * from "./report/sarif.js";

@@ -4,8 +4,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **C7 链上证据强绑定**：此前 `verifySettlement()` 按 `txHash` 请求 `eth_getTransactionReceipt` 后，只核对 `status` 与 ERC-20 `Transfer` 日志，未校验收据的 `transactionHash` 与 `to`，也未校验 `blockNumber`；`verifyAuthorizationState()` 则用 `"latest"` 查询 `authorizationState(payer, nonce)`。两处缺口使错配 / 代理 RPC 返回另一笔成功交易的收据、或本次未消费而后续交易消费了 nonce 时，C7 仍可能给出链上已验证的结论。现 `c7.chain` 要求收据 `transactionHash` 等于请求 hash（大小写无关）、`to` 等于报价资产（地址等价）、`status` 为 `0x1`、`blockNumber` 为可归一化的规范 hex（前导零与大写 `0X` 归一，非法则 fail-closed），并把该 `blockNumber` 写入 `ChainObservation`；`c7.nonce` 的 `eth_call` 固定在该收据区块而非 `latest`，断言标题与 CLI 报告 JSON / notes 同步写明绑定范围。同步修正 `docs/LIMITATIONS.md`「明确不做」#7 与 CHANGELOG `Planned` 中关于 C7 未调用 `authorizationState` 的陈旧表述。测试 468→487（C7 runner +10、报告层一致性 +9）；九项非等价变异反证（关闭 txHash / to / blockNumber 校验、改回 latest、去掉区块号归一化、SARIF 未清洗 rule 键、关闭 C0 / surrogate 清洗、关闭 `&` 转义）全部 KILLED，恢复后字节一致且全量 487/487 通过。**本仓库仍无 live 记录**
+
 ### Added
 
+- **报告层跨格式一致性与共享文本清洗**：抽出 `src/report/sanitize.ts`（`sanitizeReportText`），JUnit 与 SARIF 共用同一套孤立 surrogate / U+FFFE / U+FFFF / C0 控制字符清洗（保留有效代理对与 tab / LF / CR），`sanitizeSarifText` 保留为兼容别名并由包根导出；SARIF `driver.rules` 改用**清洗后的 ruleId** 作去重键，保证 `results[].ruleId` 与 `run.properties.skippedChecks[].id` 在恶意 id 清洗碰撞时仍无重复描述符且全部可解析（SARIF 2.1.0 §3.19.5）。新增 `test/reporter-consistency.test.ts`（9 个）：共享清洗契约、恶意字段非法码元扫描、rule 引用完整性、37 条结果矩阵计数一致、critical/warning 映射与 skip 不降级，以及 `verify --defect free-access` 在 terminal / json / junit / sarif 四种 reporter 下退出码与失败断言完全一致
 - **SARIF 2.1.0 reporter（`--reporter sarif`）**：面向 GitHub Code Scanning / 静态分析消费者的报告格式，补齐 `docs/LIMITATIONS.md` 中「未实现」的报告项。新增纯函数 `src/report/sarif.ts`（`formatSarifReport` / `sanitizeSarifText`）并从 `src/index.ts` 导出；CLI 的 `--reporter` 扩展为 `terminal|json|junit|sarif`，所有产出判定结论的命令共用。与 JUnit 的一结果一 `testcase` 不同，SARIF 是 finding 格式：只把 `fail` 变成 finding（`critical` → `error`，`warning` → `warning`），`pass` 不生成 finding，`skip` 显式写入 `run.properties.skippedChecks`，避免未判定断言看起来像通过；`run.properties.summary` 保留 `total / passed / failed / skipped` 与 `command / target / network / notes / durationMs`。规则元数据只来自自有 `CheckResult.id` / `title`，绝不从服务可控 `detail` 推导；所有动态文本经 `sanitizeSarifText()` 剔除 C0 控制字符（保留 tab / LF / CR）、孤立 surrogate 与 U+FFFE / U+FFFF，有效代理对与合法 Unicode 保留。reporter 不改变退出码；未知 reporter 与 `--json` 冲突仍退出 3。测试 455→468（+13）；五项非等价变异反证（level 反转 / 丢弃 skippedChecks / 关闭 C0 清洗 / 关闭 surrogate 清洗 / 移除 sarif 分支）分别使 3 / 2 / 2 / 1 / 6 个用例变红，恢复后字节一致且全量 468/468 通过。**本仓库仍无 live 记录**
 
 - **C7 显式 opt-in 实盘付款与结算证据（`check <url> --pay`）**：方案 W4 的 `--pay` 落地。新增纯判定层 `src/checks/c7-live-payment.ts`（7 断言：mode / quote / authorization / submission / receipt / chain / secrecy）与可注入 HTTP + JSON-RPC fetcher 的 `src/live/pay.ts`。默认 `check` 只读不签名；只有显式 `--pay` 且配置 `KITE_PAYER_PRIVATE_KEY` 才签 EIP-3009、提交 `PAYMENT-SIGNATURE`、解析 `PAYMENT-RESPONSE`，并默认用 `eth_getTransactionReceipt` + ERC-20 `Transfer` 日志（from / to / value / asset 四项全匹配）核验链上转账。报价别名冲突 / unsafe number / 零金额 / 错链 / 错收款方 / 短超时 fail-closed；提交前跑完整 C3 自校验，C2 critical 失败直接阻止签名；提交目标是调用方给的 URL，不是挑战自报的 `resource.url`。私钥、原始签名与完整付款头永不进入终端 / JSON / JUnit / EVIDENCE，`c7.secrecy` 在报告生成前扫描全部可输出字段。提交传输失败按 runner error 退出 3，非 2xx / 缺收据 / 链上失败按 conformance 退出 1；`--no-chain-verify` 或无 RPC 时 `c7.chain` 是 skip 且命令退出 3，绝不写成「链上已验证」。两轮独立复审又修掉八处真实缺口：空 / 全 skip 的 C3 结果不再算授权通过；`PAYMENT-RESPONSE` 必须有显式 `success: true`（只有 hash 不够）；C3 自校验抛错时不再靠空 `.every()` 误放行；`KITE_RPC_URL` 在 `--pay` 中真正生效；链上 skip 不再 exit 0；RPC chainId 未校验；`authorize` 的 critical skip 仍 exit 0；非 http RPC URL 未前置校验。十三项变异反证：关闭密钥泄漏断言 / 链上失败判定 / tx hash 格式校验 / 金额别名冲突 / Transfer 日志匹配 / CLI 缺键校验 / 空 C3 结果防线 / 显式 success 校验 / RPC 配置回退 / 链上 skip 退出码 / RPC chainId 校验 / `authorize` critical skip 退出码 / 非 http RPC URL 前置校验，对应测试分别 2 / 1 / 1 / 2 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 个变红，恢复后全绿。测试 367→418（C7 判定层 21 + runner 与 CLI 30）。**本仓库仍无 live 记录**：本地回环测试用的是公开测试键、合成卖家与 mock JSON-RPC，见 `docs/EVIDENCE.md`
@@ -73,10 +78,9 @@ C5 现已补上 sandbox runner 与 `verify-replay` 子命令，三场景的 `set
 
 ### Planned
 
-- 把 C4 / C5 runner 从内置 sandbox 扩展到真实服务（需要等价遥测）；C1 接经过签名的真实清单源；链上 `authorizationState` 核验
+- 把 C4 / C5 runner 从内置 sandbox 扩展到真实服务（需要等价遥测）；C1 接经过签名的真实清单源（C7 的链上 `authorizationState` 核验已实现，见上文 Fixed）
 - `docs/EVIDENCE.md` 首条真实 live 记录（需 funded testnet 私钥 + 真实 x402 服务 + 区块浏览器链接；`--pay` 代码已就绪）
-- `doctor` 环境自检（W4）
-- `--reporter=junit` 与退出码在 CI 模板中的示例（视需求）
+- `--reporter=junit` / `--reporter=sarif` 与退出码在 CI 模板中的示例（视需求）
 
 ## [0.2.0] - 2026-11-18
 

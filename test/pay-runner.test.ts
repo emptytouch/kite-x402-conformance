@@ -22,6 +22,7 @@ import {
   verifySettlement,
   type LiveFetcher,
   type LivePaymentOptions,
+  type LiveRpcFetcher,
   type PayQuote,
 } from "../src/live/pay.js";
 import { encodeHeaderValue } from "../src/wire.js";
@@ -86,6 +87,8 @@ function twoPayableOptionsHeader(second: Record<string, unknown>): string {
 function receipt(status = "0x1", amount = "0x3e8", to = PAY_TO): Record<string, unknown> {
   return {
     status,
+    transactionHash: TX,
+    to: ASSET,
     blockNumber: "0x10",
     logs: [
       {
@@ -378,6 +381,78 @@ describe("C7 response and chain readers", () => {
     }
   });
 
+  it("rejects a receipt whose transactionHash or to does not match the paid transaction", async () => {
+    const quote = happyQuote();
+    const otherTx = `0x${"cd".repeat(32)}`;
+    const badReceipts = [
+      { ...receipt(), transactionHash: otherTx },
+      { ...receipt(), transactionHash: undefined },
+      { ...receipt(), to: "0x1111111111111111111111111111111111111111" },
+      { ...receipt(), to: undefined },
+    ];
+    for (const bad of badReceipts) {
+      const result = await verifySettlement(TX, quote, PAYER, "http://rpc.invalid", chainAwareRpc(bad), 5000, 2368);
+      expect(result.kind === "checked" && result.ok).toBe(false);
+    }
+    const ok = await verifySettlement(TX, quote, PAYER, "http://rpc.invalid", chainAwareRpc(receipt()), 5000, 2368);
+    expect(ok.kind === "checked" && ok.ok).toBe(true);
+    const upper = await verifySettlement(
+      TX,
+      quote,
+      PAYER,
+      "http://rpc.invalid",
+      chainAwareRpc({ ...receipt(), transactionHash: TX.toUpperCase().replace("0X", "0x") }),
+      5000,
+      2368,
+    );
+    expect(upper.kind === "checked" && upper.ok).toBe(true);
+  });
+
+  it("returns a canonical settlement block number and rejects missing or malformed blockNumber", async () => {
+    const quote = happyQuote();
+    const ok = await verifySettlement(TX, quote, PAYER, "http://rpc.invalid", chainAwareRpc(receipt()), 5000, 2368);
+    expect(ok.kind === "checked" && ok.ok ? ok.blockNumber : undefined).toBe("0x10");
+    const padded = await verifySettlement(
+      TX,
+      quote,
+      PAYER,
+      "http://rpc.invalid",
+      chainAwareRpc({ ...receipt(), blockNumber: "0X0010" }),
+      5000,
+      2368,
+    );
+    expect(padded.kind === "checked" && padded.ok ? padded.blockNumber : undefined).toBe("0x10");
+    for (const bad of [undefined, null, "", "latest", "0x", "0xgg", 16]) {
+      const result = await verifySettlement(
+        TX,
+        quote,
+        PAYER,
+        "http://rpc.invalid",
+        chainAwareRpc({ ...receipt(), blockNumber: bad }),
+        5000,
+        2368,
+      );
+      expect(result.kind === "checked" && result.ok).toBe(false);
+    }
+  });
+
+  it("reads authorizationState at the settlement block instead of latest", async () => {
+    const observed: unknown[] = [];
+    const fetcher = async (_url: string, init: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
+      observed.push(body.params[1]);
+      return rpcResponse(AUTH_STATE_TRUE);
+    };
+    const result = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", fetcher, 5000, "0x10");
+    expect(result.kind === "checked" && result.ok).toBe(true);
+    expect(observed).toEqual(["0x10"]);
+  });
+
+  it.each(["latest", "0xgg", "0x", "10", ""])("refuses an unsafe settlement block tag %s", async (tag) => {
+    const result = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", async () => rpcResponse(AUTH_STATE_TRUE), 5000, tag);
+    expect(result.kind === "checked" && result.ok).toBe(false);
+  });
+
   it("fails closed on an RPC error envelope", async () => {
     const quote = happyQuote();
     const fetcher = async () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32601, message: "no method" } }), { status: 200 });
@@ -409,7 +484,7 @@ describe("C7 response and chain readers", () => {
       observed.push(body.params[0]!);
       return rpcResponse(AUTH_STATE_TRUE);
     };
-    const result = await verifyAuthorizationState(quote.asset, PAYER, NONCE, "http://rpc.invalid", fetcher, 5000);
+    const result = await verifyAuthorizationState(quote.asset, PAYER, NONCE, "http://rpc.invalid", fetcher, 5000, "0x10");
     expect(result.kind).toBe("checked");
     if (result.kind === "checked") expect(result.ok).toBe(true);
     expect(observed).toEqual([{
@@ -435,6 +510,7 @@ describe("C7 response and chain readers", () => {
       "http://rpc.invalid",
       async () => rpcResponse(value),
       5000,
+      "0x10",
     );
     expect(result.kind === "checked" && result.ok).toBe(false);
   });
@@ -445,8 +521,8 @@ describe("C7 response and chain readers", () => {
         status: 200,
       });
     const httpError = async () => new Response("bad gateway", { status: 502 });
-    const first = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", rpcError, 5000);
-    const second = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", httpError, 5000);
+    const first = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", rpcError, 5000, "0x10");
+    const second = await verifyAuthorizationState(ASSET, PAYER, NONCE, "http://rpc.invalid", httpError, 5000, "0x10");
     expect(first.kind === "checked" && first.ok).toBe(false);
     expect(second.kind === "checked" && second.ok).toBe(false);
   });
@@ -465,6 +541,40 @@ describe("C7 live runner", () => {
     expect(httpCalls[0]?.paymentSignature).toBeDefined();
     expect(rpcCalls).toEqual([TX]);
     expect(run.payer.toLowerCase()).toBe(PAYER.toLowerCase());
+    expect(run.chain.kind === "checked" && run.chain.blockNumber).toBe("0x10");
+  });
+
+  it("binds the authorizationState eth_call to the verified receipt block", async () => {
+    const calls: { method: string; params: unknown[] }[] = [];
+    const rpcFetcher: LiveRpcFetcher = async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
+      calls.push(body);
+      if (body.method === "eth_chainId") return rpcResponse("0x940");
+      if (body.method === "eth_getTransactionReceipt") return rpcResponse({ ...receipt(), blockNumber: "0x2a" });
+      return rpcResponse(AUTH_STATE_TRUE);
+    };
+    const { options } = harness({ rpcFetcher });
+    const run = await runLivePayment(options);
+    expect(run.chain.kind === "checked" && run.chain.ok && run.chain.blockNumber).toBe("0x2a");
+    expect(run.authorizationState.kind === "checked" && run.authorizationState.ok).toBe(true);
+    expect(calls.find((call) => call.method === "eth_call")?.params[1]).toBe("0x2a");
+    expect(run.results.find((result) => result.id === "c7.nonce")?.status).toBe("pass");
+  });
+
+  it("rejects a receipt for a foreign transaction before querying authorizationState", async () => {
+    const calls: string[] = [];
+    const rpcFetcher: LiveRpcFetcher = async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
+      calls.push(body.method);
+      if (body.method === "eth_chainId") return rpcResponse("0x940");
+      if (body.method === "eth_getTransactionReceipt") return rpcResponse({ ...receipt(), transactionHash: `0x${"cd".repeat(32)}` });
+      return rpcResponse(AUTH_STATE_TRUE);
+    };
+    const { options } = harness({ rpcFetcher });
+    const run = await runLivePayment(options);
+    expect(run.results.find((result) => result.id === "c7.chain")?.status).toBe("fail");
+    expect(run.results.find((result) => result.id === "c7.nonce")?.status).toBe("skip");
+    expect(calls).not.toContain("eth_call");
   });
 
   it("marks chain verification as skipped, never passed, when disabled", async () => {

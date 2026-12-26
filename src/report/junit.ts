@@ -14,6 +14,7 @@
  */
 
 import type { CheckResult } from "../checks/types.js";
+import { sanitizeReportText } from "./sanitize.js";
 
 export interface JUnitReportInput {
   readonly tool: string;
@@ -28,60 +29,16 @@ export interface JUnitReportInput {
   readonly durationMs?: number;
 }
 
-/**
- * XML 1.0 allows tab / LF / CR but forbids the rest of C0. Replacing them
- * keeps otherwise legal reports parseable; dropping them would silently
- * merge two distinct diagnostics.
- */
-const ILLEGAL_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
-
-const HIGH_SURROGATE = 0xd800;
-const LOW_SURROGATE = 0xdc00;
-const SURROGATE_END = 0xdfff;
-const NONCHARACTER_START = 0xfffe;
-
-/**
- * A UTF-16 string can hold surrogates that do not form a valid pair. Such a
- * code unit has no Unicode scalar value and cannot be written to a UTF-8 XML
- * document: a strict parser rejects the entire report. Replace lone
- * surrogates and the two BMP noncharacters (U+FFFE/U+FFFF) with U+FFFD while
- * passing valid surrogate pairs through untouched — an astral character such
- * as an emoji is legal XML 1.0 content and must survive.
- *
- * Iterating by code unit (rather than a regex) keeps the pairing decision
- * explicit and avoids a partially-paired sequence being sanitised twice.
- */
-function sanitizeXmlCharacters(value: string): string {
-  let out = "";
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)!;
-    if (code >= HIGH_SURROGATE && code <= LOW_SURROGATE - 1) {
-      const next = i + 1 < value.length ? value.charCodeAt(i + 1)! : 0;
-      if (next >= LOW_SURROGATE && next <= SURROGATE_END) {
-        out += value[i]! + value[i + 1]!;
-        i++; // consume the low surrogate as part of the pair
-      } else {
-        out += "\uFFFD"; // high surrogate with no following low surrogate
-      }
-    } else if (code >= LOW_SURROGATE && code <= SURROGATE_END) {
-      out += "\uFFFD"; // low surrogate with no preceding high surrogate
-    } else if (code >= NONCHARACTER_START && code <= 0xffff) {
-      out += "\uFFFD";
-    } else {
-      out += value[i]!;
-    }
-  }
-  return out;
-}
-
 export function xmlEscape(value: string): string {
-  return sanitizeXmlCharacters(value)
-    .replace(ILLEGAL_XML_CHARS, "\uFFFD")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+  return sanitizeReportText(value).replace(/[&<>"']/g, (char) => {
+    switch (char) {
+      case "&": return "&amp;";
+      case "<": return "&lt;";
+      case ">": return "&gt;";
+      case '"': return "&quot;";
+      default: return "&apos;";
+    }
+  });
 }
 
 function attribute(name: string, value: string): string {

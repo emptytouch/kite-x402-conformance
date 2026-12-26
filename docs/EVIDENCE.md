@@ -8,7 +8,7 @@
 
 ## 当前状态
 
-截至 `0.2.0` 及后续的 C1 / C4 / C5 / C6 / C7 / C8 增量：**尚无 live 记录**。C3 是离线的签名可恢复性检查——不发送交易、不读取链上状态。C4 / C5 / C6 的 sandbox 探针执行层（`x402conf verify` / `verify-replay` / `verify-errors`）启动独立 mock upstream / facilitator / cache 与仓库内置合成卖家，不连真实服务、不读链。C5 的「重新签名」是本地标记模拟的同 nonce 另一份载荷，不读链上 `authorizationState`。C1 的 `verify-manifest` 会对真实端点发 `GET` 并解码 402 挑战，但**不付款、不结算、不读链上状态**。`check <url> --pay` 已实现完整的签名 → 提交 → 收据 → 链上 Transfer 与 `authorizationState(payer, nonce)` 核验链路，自动化测试也用本地回环服务跑通了 C7 的 8 条断言，但那用的是公开测试私钥、合成卖家与 mock JSON-RPC，**没有真实资金、没有真实 Kite 链交易**，因此仍不是 live 记录。要产生本表第一行 live 记录，必须由执行者提供 funded testnet 私钥与真实 x402 服务，并附可点开的区块浏览器交易链接。
+截至 `0.2.0` 及后续的 C1 / C4 / C5 / C6 / C7 / C8 增量：**尚无 live 记录**。C3 是离线的签名可恢复性检查——不发送交易、不读取链上状态。C4 / C5 / C6 的 sandbox 探针执行层（`x402conf verify` / `verify-replay` / `verify-errors`）启动独立 mock upstream / facilitator / cache 与仓库内置合成卖家，不连真实服务、不读链。C5 的「重新签名」是本地标记模拟的同 nonce 另一份载荷，不读链上 `authorizationState`。C1 的 `verify-manifest` 会对真实端点发 `GET` 并解码 402 挑战，但**不付款、不结算、不读链上状态**。`check <url> --pay` 已实现完整的签名 → 提交 → 收据（`transactionHash` / `to` / `status` / `blockNumber` 强绑定）→ 链上 Transfer 与该区块 `authorizationState(payer, nonce)` 核验链路，自动化测试也用本地回环服务跑通了 C7 的 8 条断言，但那用的是公开测试私钥、合成卖家与 mock JSON-RPC，**没有真实资金、没有真实 Kite 链交易**，因此仍不是 live 记录。要产生本表第一行 live 记录，必须由执行者提供 funded testnet 私钥与真实 x402 服务，并附可点开的区块浏览器交易链接。
 
 `0.2.0` 新增一条 dry-run 记录（C3），见下表；它证明的是「载荷与挑战自洽」，不是「链上结算成功」。C1 通过只意味着「独立清单与真实 402 响应在链 / 收款方 / 资产 / 金额上一致」，C4 通过只意味着「在 sandbox 观测下时序正确」，C5 通过只意味着「在 sandbox 观测下三场景的重复提交都没有二次扣款」——清单是否真的由卖家发布、观测本身是否来自真实结算，本版本无法自证。
 
@@ -75,7 +75,7 @@ FAIL  c1.amount-match  declared and observed amounts agree
 
 ## C7 本地回环集成（走完 --pay 代码路径，不是 live 证据）
 
-`test/pay-runner.test.ts` 在 `127.0.0.1` 临时端口上起了合成卖家与 mock JSON-RPC：卖家先返回带 `PAYMENT-REQUIRED` 的 402，收到 `PAYMENT-SIGNATURE` 后返回 200 + `PAYMENT-RESPONSE`，mock RPC 返回带匹配 ERC-20 `Transfer` 日志的收据，以及 `authorizationState(payer, nonce)=true` 的 `eth_call` 响应。CLI 通过 `execFile` 以 `KITE_PAYER_PRIVATE_KEY=<公开 Hardhat 测试键>` 调用：
+`test/pay-runner.test.ts` 在 `127.0.0.1` 临时端口上起了合成卖家与 mock JSON-RPC：卖家先返回带 `PAYMENT-REQUIRED` 的 402，收到 `PAYMENT-SIGNATURE` 后返回 200 + `PAYMENT-RESPONSE`，mock RPC 返回带匹配 `transactionHash` / `to` / `blockNumber` 与 ERC-20 `Transfer` 日志的收据，以及在该区块查询 `authorizationState(payer, nonce)=true` 的 `eth_call` 响应。CLI 通过 `execFile` 以 `KITE_PAYER_PRIVATE_KEY=<公开 Hardhat 测试键>` 调用：
 
 ```text
 check <local-url> --pay --rpc-url <local-rpc> --reporter json

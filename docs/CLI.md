@@ -101,8 +101,8 @@ KITE_PAYER_PRIVATE_KEY=0x… x402conf check https://seller.example/v1/echo --pay
 3. 用该私钥在本地签 EIP-3009 `TransferWithAuthorization`，`nonce` 为 32 字节随机值；提交前先跑一遍完整的 C3（14 条），任一条 critical 失败就不发送。
 4. 发第二次 `GET`，带 `PAYMENT-SIGNATURE` 头；目标是调用方给的 URL，不是挑战里 `resource.url` 自报的地址。
 5. 解析 2xx 响应里的 `PAYMENT-RESPONSE`，要求**显式 `success: true`** 与合法 32 字节 tx hash；只有 hash 没有成功标志，或 `success: "true"` 这类字符串，一律失败。
-6. 默认用已确证的 testnet RPC（或 `--rpc-url` / `KITE_RPC_URL`）先发 `eth_chainId` 确认 RPC 确实在所选 Kite 链上，再发 `eth_getTransactionReceipt`：收据 status 必须为 `0x1`，且日志中必须有一条资产合约上的 ERC-20 `Transfer`，其 `from` / `to` / `value` 与本次授权一致。只核对 status 不够——别人在同一笔交易里转账也会通过；只核对日志不够——另一条链上碰巧相同的转账也会通过。
-7. 再发 `eth_call` 查资产合约的 EIP-3009 `authorizationState(authorizer, nonce)`，参数是本地签名的付款人与本次 32 字节 nonce；只有返回规范 ABI bool `true` 才证明这张授权确实被消费，否则 `c7.nonce` 失败（facilitator 可能从其它资金池转账而令我们的签名授权仍可重放）。
+6. 默认用已确证的 testnet RPC（或 `--rpc-url` / `KITE_RPC_URL`）先发 `eth_chainId` 确认 RPC 确实在所选 Kite 链上，再发 `eth_getTransactionReceipt`：收据的 `transactionHash` 必须等于本次请求的 hash、`to` 必须等于报价资产合约、`status` 必须为 `0x1`、`blockNumber` 必须是规范 hex 区块号，且日志中必须有一条资产合约上的 ERC-20 `Transfer`，其 `from` / `to` / `value` 与本次授权一致。只核对 status 不够——别人在同一笔交易里转账也会通过；只核对日志不够——另一笔交易或另一条链上碰巧相同的转账也会通过。
+7. 再发 `eth_call` 查资产合约的 EIP-3009 `authorizationState(authorizer, nonce)`，参数是本地签名的付款人与本次 32 字节 nonce，查询区块固定为第 6 步收据的 `blockNumber`（不是 `latest`）；只有返回规范 ABI bool `true` 才证明这张授权确实被本次结算消费，否则 `c7.nonce` 失败（facilitator 可能从其它资金池转账，或 nonce 被后续另一笔交易消费，都会使我们的签名授权仍可重放）。
 
 C7 输出 8 条 `c7.*` 断言，加在原有 10 条 C2 之后，共 18 条。JSON 报告多出 `live` 对象：
 
@@ -117,8 +117,8 @@ C7 输出 8 条 `c7.*` 断言，加在原有 10 条 C2 之后，共 18 条。JSO
     "authorization": { "results": ["…14 条 C3…"] },
     "submission": { "attempted": true, "status": 200 },
     "paymentResponse": { "present": true, "decoded": true, "success": true, "txHash": "0x…" },
-    "chain": { "kind": "checked", "ok": true, "detail": "receipt status 0x1; matching Transfer log 0 in block 0x10" },
-    "authorizationState": { "kind": "checked", "ok": true, "detail": "authorizationState(payer, nonce)=true: the signed EIP-3009 nonce was consumed" }
+    "chain": { "kind": "checked", "ok": true, "detail": "receipt status 0x1; matching Transfer log 0 in block 0x10", "blockNumber": "0x10" },
+    "authorizationState": { "kind": "checked", "ok": true, "detail": "authorizationState(payer, nonce)=true at block 0x10: the signed EIP-3009 nonce was consumed by the settlement" }
   }
 }
 ```

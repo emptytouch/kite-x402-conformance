@@ -14,6 +14,10 @@
  */
 
 import type { CheckResult } from "../checks/types.js";
+import { sanitizeReportText } from "./sanitize.js";
+
+/** Kept as an alias so existing consumers of the SARIF reporter keep working. */
+export const sanitizeSarifText = sanitizeReportText;
 
 export interface SarifReportInput {
   readonly tool: string;
@@ -31,42 +35,6 @@ export interface SarifReportInput {
 const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
 const SARIF_VERSION = "2.1.0";
 const INFORMATION_URI = "https://github.com/emptytouch/kite-x402-conformance";
-
-const HIGH_SURROGATE = 0xd800;
-const LOW_SURROGATE = 0xdc00;
-const SURROGATE_END = 0xdfff;
-const NONCHARACTER_START = 0xfffe;
-const C0_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
-
-/**
- * Replace lone surrogates, BMP noncharacters and C0 controls (other than
- * tab / LF / CR) with U+FFFD. Valid astral characters (e.g. emoji) survive
- * untouched. `JSON.stringify` alone would emit lone surrogates as `\ud800`
- * escapes, which are valid JSON but not valid Unicode scalar values for strict
- * SARIF consumers.
- */
-export function sanitizeSarifText(value: string): string {
-  let out = "";
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)!;
-    if (code >= HIGH_SURROGATE && code <= LOW_SURROGATE - 1) {
-      const next = i + 1 < value.length ? value.charCodeAt(i + 1)! : 0;
-      if (next >= LOW_SURROGATE && next <= SURROGATE_END) {
-        out += value[i]! + value[i + 1]!;
-        i++;
-      } else {
-        out += "\uFFFD";
-      }
-    } else if (code >= LOW_SURROGATE && code <= SURROGATE_END) {
-      out += "\uFFFD";
-    } else if (code >= NONCHARACTER_START && code <= 0xffff) {
-      out += "\uFFFD";
-    } else {
-      out += value[i]!;
-    }
-  }
-  return out.replace(C0_CONTROL, "\uFFFD");
-}
 
 function ruleName(id: string): string {
   const cleaned = id.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -90,10 +58,15 @@ export function formatSarifReport(input: SarifReportInput): string {
   let skipped = 0;
 
   for (const result of input.results) {
-    if (!rules.has(result.id)) {
-      rules.set(result.id, {
-        id: sanitizeSarifText(result.id),
-        name: ruleName(result.id),
+    // SARIF 2.1.0 §3.19.5 requires every result.ruleId to resolve to a
+    // descriptor in driver.rules. Key the map by the *sanitised* id so an
+    // adversarial id with control characters cannot produce a finding whose
+    // ruleId has no matching descriptor (or two descriptor collisions).
+    const ruleId = sanitizeSarifText(result.id);
+    if (!rules.has(ruleId)) {
+      rules.set(ruleId, {
+        id: ruleId,
+        name: ruleName(ruleId),
         shortDescription: { text: sanitizeSarifText(result.title) },
       });
     }
@@ -103,12 +76,12 @@ export function formatSarifReport(input: SarifReportInput): string {
     }
     if (result.status === "skip") {
       skipped++;
-      skippedChecks.push({ id: sanitizeSarifText(result.id), reason: sanitizeSarifText(result.detail) });
+      skippedChecks.push({ id: ruleId, reason: sanitizeSarifText(result.detail) });
       continue;
     }
     failed++;
     findings.push({
-      ruleId: sanitizeSarifText(result.id),
+      ruleId,
       level: result.level === "critical" ? "error" : "warning",
       message: { text: sanitizeSarifText(result.detail) },
     });

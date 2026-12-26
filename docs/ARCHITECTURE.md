@@ -80,11 +80,12 @@ kite-x402-conformance/
 | `checks/c6-facilitator-errors.ts` | C6 的 13 条依赖失败语义断言，输入为四场景可信观测与显式 `--policy` | 网络 IO、判断 402 与 5xx 哪种更优 |
 | `checks/c7-live-payment.ts` | C7 的 8 条实盘证据断言，输入为 runner 注入的报价 / 自校验 / 提交 / 收据 / 链上观察 / authorizationState 观察 | 网络 IO、签名、读私钥值 |
 | `checks/c8-doctor.ts` | C8 的 9 项环境断言，输入为 RPC 探针结果与配置 | 网络 IO、签名、读私钥值 |
-| `live/pay.ts` | C7 runner：构造并本地校验 EIP-3009、提交付款、解析收据、核验链上 Transfer 与 `authorizationState(payer, nonce)`、扫描机密泄漏 | 判定层断言、报告输出、保管私钥 |
+| `live/pay.ts` | C7 runner：构造并本地校验 EIP-3009、提交付款、解析收据并绑定 `transactionHash` / `to` / `blockNumber`、核验链上 Transfer 与收据区块的 `authorizationState(payer, nonce)`、扫描机密泄漏 | 判定层断言、报告输出、保管私钥 |
 | `probes/facilitator-errors.ts` | C6 runner：启动故障 facilitator + 合成卖家，从 mock 日志生成四场景观测 | 判定断言、报告输出 |
 | `probes/environment.ts` | C8 runner：`eth_chainId` / `eth_getCode` 只读探针，fetcher 可注入 | 判定断言、签名、广播 |
+| `report/sanitize.ts` | 报告层共享文本清洗：孤立 surrogate、U+FFFE/U+FFFF、非法 C0 控制字符统一替换 U+FFFD，保留有效代理对与 tab/LF/CR | 改变 verdict / 退出码 |
 | `report/junit.ts` | 把 CheckResult 序列化为 JUnit XML，转义所有服务可控文本 | 改变 verdict / 退出码 |
-| `report/sarif.ts` | 把 CheckResult 序列化为 SARIF 2.1.0 finding 日志，`skip` 写 `skippedChecks`，清洗非法 Unicode 与服务可控文本 | 改变 verdict / 退出码 |
+| `report/sarif.ts` | 把 CheckResult 序列化为 SARIF 2.1.0 finding 日志，`skip` 写 `skippedChecks`，按清洗后的 ruleId 建立 `driver.rules` 保证引用完整 | 改变 verdict / 退出码 |
 | `probes/settlement-order.ts` | C4 runner：启动 sandbox、顺序发四个探针、从 mock 日志生成观测 | 判定断言（交给 checks）、报告输出 |
 | `probes/replay.ts` | C5 runner：三场景各两次尝试，从三组 mock 日志生成观测；规范化矛盾并保留原始证据 | 判定断言、报告输出 |
 | `sandbox/mock-services.ts` | 独立 mock upstream / facilitator / cache；各自持有可 drain 的请求日志 | 判定合规性 |
@@ -131,8 +132,8 @@ kite-x402-conformance/
 5. privateKeyToAccount(...).signTypedData() 本地签 EIP-3009；提交前跑一遍完整 C3（14 条）
 6. 第二次 GET 带 PAYMENT-SIGNATURE → 目标是调用方 URL（不是挑战自报 resource.url）
 7. 解析 2xx 的 PAYMENT-RESPONSE → txHash；缺头 / success=false / 非法 hash → c7.receipt fail
-8. eth_getTransactionReceipt(txHash) → status 0x1 + ERC-20 Transfer(from,to,value,asset) 四项匹配 → c7.chain pass
-9. eth_call authorizationState(payer, nonce) → 规范 ABI bool true → c7.nonce pass
+8. eth_getTransactionReceipt(txHash) → transactionHash / to / status 0x1 / blockNumber 绑定 + ERC-20 Transfer(from,to,value,asset) 四项匹配 → c7.chain pass
+9. eth_call authorizationState(payer, nonce) at receipt.blockNumber（非 latest）→ 规范 ABI bool true → c7.nonce pass
 10. 报告生成前扫描全部可输出字段：私钥 / 原始签名 / 完整付款头出现即 c7.secrecy fail
 11. 汇总 C2 + 8 条 C7 → 渲染；runner 传输失败 exit 3，conformance 失败 exit 1/2
 ```

@@ -484,6 +484,14 @@ function addressTopic(address: Hex): string {
   return `0x${"0".repeat(24)}${getAddress(address).slice(2).toLowerCase()}`;
 }
 
+/** Canonical hex block tag from a receipt, or undefined when unusable. */
+function canonicalBlockNumber(value: unknown): string | undefined {
+  if (typeof value !== "string" || !/^0[xX][0-9a-fA-F]+$/.test(value)) return undefined;
+  const digits = value.slice(2).replace(/^0+/, "");
+  if (digits.length > 64) return undefined;
+  return `0x${digits.length === 0 ? "0" : digits.toLowerCase()}`;
+}
+
 interface TransferMatch {
   readonly matched: boolean;
   readonly logIndex?: number;
@@ -551,6 +559,42 @@ export async function verifySettlement(
   if (!call.ok) return { kind: "checked", ok: false, detail: call.error ?? "RPC call failed" };
   const receipt = asRecord(call.result);
   if (receipt === undefined) return { kind: "checked", ok: false, detail: "the RPC returned no transaction receipt" };
+  // A receipt returned for a different transaction would still carry a valid
+  // status and Transfer log. Bind the receipt to the exact hash we asked for,
+  // its to-address to the quoted asset, and its block number to the later
+  // authorizationState query.
+  const receiptHash = receipt["transactionHash"];
+  if (
+    typeof receiptHash !== "string" ||
+    !/^0x[0-9a-fA-F]{64}$/.test(receiptHash) ||
+    receiptHash.toLowerCase() !== txHash.toLowerCase()
+  ) {
+    return {
+      kind: "checked",
+      ok: false,
+      detail: `receipt transactionHash ${JSON.stringify(receiptHash ?? null)} does not match the requested transaction ${txHash}`,
+    };
+  }
+  const receiptTo = receipt["to"];
+  if (
+    typeof receiptTo !== "string" ||
+    !isAddress(receiptTo) ||
+    !isAddressEqual(receiptTo, quote.asset)
+  ) {
+    return {
+      kind: "checked",
+      ok: false,
+      detail: `receipt to ${JSON.stringify(receiptTo ?? null)} does not match the payment asset ${quote.asset}`,
+    };
+  }
+  const blockNumber = canonicalBlockNumber(receipt["blockNumber"]);
+  if (blockNumber === undefined) {
+    return {
+      kind: "checked",
+      ok: false,
+      detail: `receipt has no usable hex blockNumber: ${JSON.stringify(receipt["blockNumber"] ?? null)}`,
+    };
+  }
   const status = receipt["status"];
   if (status !== "0x1" && status !== "0x01") {
     return { kind: "checked", ok: false, detail: `transaction status is ${JSON.stringify(status ?? null)}, not success (0x1)` };
@@ -566,7 +610,8 @@ export async function verifySettlement(
   return {
     kind: "checked",
     ok: true,
-    detail: `receipt status 0x1; matching Transfer log ${String(transfer.logIndex ?? 0)} in block ${String(receipt["blockNumber"] ?? "unknown")}`,
+    detail: `receipt status 0x1; matching Transfer log ${String(transfer.logIndex ?? 0)} in block ${blockNumber}`,
+    blockNumber,
   };
 }
 
@@ -610,16 +655,23 @@ export async function verifyAuthorizationState(
   rpcUrl: string,
   fetcher: LiveRpcFetcher,
   timeoutMs: number,
+  blockTag: string,
 ): Promise<AuthorizationStateObservation> {
   if (!isAddress(asset) || !isAddress(payer) || !/^0x[0-9a-fA-F]{64}$/.test(nonce)) {
     return { kind: "checked", ok: false, detail: "invalid authorizationState arguments" };
+  }
+  const block = canonicalBlockNumber(blockTag);
+  if (block === undefined) {
+    return { kind: "checked", ok: false, detail: "invalid settlement block tag for authorizationState" };
   }
   const data = encodeFunctionData({
     abi: AUTHORIZATION_STATE_ABI,
     functionName: "authorizationState",
     args: [payer, nonce],
   });
-  const call = await rpcCall(rpcUrl, "eth_call", [{ to: asset, data }, "latest"], fetcher, timeoutMs);
+  // Query at the settlement block, never "latest": a nonce consumed by a later
+  // transaction would otherwise make an unrelated transfer look authorised.
+  const call = await rpcCall(rpcUrl, "eth_call", [{ to: asset, data }, block], fetcher, timeoutMs);
   if (!call.ok) {
     return {
       kind: "checked",
@@ -645,7 +697,7 @@ export async function verifyAuthorizationState(
   return {
     kind: "checked",
     ok: true,
-    detail: "authorizationState(payer, nonce)=true: the signed EIP-3009 nonce was consumed",
+    detail: `authorizationState(payer, nonce)=true at block ${block}: the signed EIP-3009 nonce was consumed by the settlement`,
   };
 }
 
@@ -780,10 +832,27 @@ export async function runLivePayment(options: LivePaymentOptions): Promise<LiveP
         timeoutMs,
         KITE_NETWORKS[options.network].chainId,
       );
-      authorizationState =
-        chain.kind === "checked" && chain.ok && built !== undefined
-          ? await verifyAuthorizationState(quote.asset, payer, nonce, rpcUrl, rpcFetcher, timeoutMs)
-          : { kind: "no-rpc", detail: "the chain receipt did not verify; no authorization-state check was performed" };
+      if (chain.kind !== "checked" || !chain.ok) {
+        authorizationState = {
+          kind: "no-rpc",
+          detail: "the chain receipt did not verify; no authorization-state check was performed",
+        };
+      } else if (chain.blockNumber === undefined || built === undefined) {
+        authorizationState = {
+          kind: "no-rpc",
+          detail: "no canonical settlement block; authorization-state cannot be bound to this transaction",
+        };
+      } else {
+        authorizationState = await verifyAuthorizationState(
+          quote.asset,
+          payer,
+          nonce,
+          rpcUrl,
+          rpcFetcher,
+          timeoutMs,
+          chain.blockNumber,
+        );
+      }
     }
   }
 
