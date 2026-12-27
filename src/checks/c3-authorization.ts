@@ -42,7 +42,7 @@ import { chainIdFromNetworkField, KITE_NETWORKS, matchNetwork, type KiteNetworkN
 import { decodeHeaderValue } from "../wire.js";
 import {
   AMOUNT_ALIASES,
-  asRecord,
+  snapshotOwnRecord,
   normaliseAddress,
   pickPaymentOptions,
   pickRaw,
@@ -485,7 +485,7 @@ export async function checkAuthorization(input: AuthorizationInput): Promise<Che
     return results;
   }
 
-  const challengeEnvelope = asRecord(decodedChallenge.value);
+  const challengeEnvelope = snapshotOwnRecord(decodedChallenge.value);
   const options = challengeEnvelope === undefined ? [] : pickPaymentOptions(challengeEnvelope);
   if (options.length === 0) {
     results.push(
@@ -517,7 +517,7 @@ export async function checkAuthorization(input: AuthorizationInput): Promise<Che
     return results;
   }
 
-  const paymentEnvelope = asRecord(decodedPayment.value);
+  const paymentEnvelope = snapshotOwnRecord(decodedPayment.value);
   if (paymentEnvelope === undefined) {
     results.push(
       fail(ID.payment, titleOf(ID.payment), "PAYMENT-SIGNATURE decoded to something that is not a JSON object"),

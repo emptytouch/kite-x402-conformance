@@ -35,7 +35,8 @@ import {
 } from "../checks/c7-live-payment.js";
 import {
   AMOUNT_ALIASES,
-  asRecord,
+  snapshotOwnRecord,
+  ownValue,
   pickPaymentOptions,
   pickRaw,
   pickRawWithConflict,
@@ -254,7 +255,7 @@ function quoteFromOption(
   if (amountRead.conflicting.length > 0) problems.push(`amount has conflicting aliases: ${amountRead.conflicting.join(", ")}`);
   const amount = decimal(amountRead.value, "amount", problems);
 
-  const extra = asRecord(option["extra"] ?? option["eip712"] ?? option["domain"]);
+  const extra = snapshotOwnRecord(option["extra"] ?? option["eip712"] ?? option["domain"]);
   const domainName = extra === undefined ? undefined : pickString(extra, ["name"]);
   const domainVersion = extra === undefined ? undefined : pickString(extra, ["version"]);
   if (domainName === undefined) problems.push("extra.name is missing");
@@ -299,7 +300,7 @@ export function readQuote(
   if (challengeHeader === undefined) return { ok: false, problems: ["the 402 response carried no PAYMENT-REQUIRED header"] };
   const decoded = decodeHeaderValue(challengeHeader);
   if (!decoded.ok) return { ok: false, problems: [`PAYMENT-REQUIRED did not decode: ${decoded.error}`] };
-  const envelope = asRecord(decoded.value);
+  const envelope = snapshotOwnRecord(decoded.value);
   if (envelope === undefined) return { ok: false, problems: ["PAYMENT-REQUIRED decoded to a non-object"] };
   const options = pickPaymentOptions(envelope);
   if (options.length === 0) return { ok: false, problems: ["the challenge advertises no payment option"] };
@@ -382,16 +383,14 @@ export async function buildPayment(
 function txHashFrom(value: unknown, depth = 0): string | undefined {
   if (depth > 3) return undefined;
   if (typeof value === "string") return /^0x[0-9a-fA-F]{64}$/.test(value) ? value : undefined;
-  const record = asRecord(value);
+  const record = snapshotOwnRecord(value);
   if (record === undefined) return undefined;
   for (const key of ["txHash", "transactionHash", "hash", "tx", "transaction"]) {
-    if (!Object.hasOwn(record, key)) continue;
-    const found = txHashFrom(record[key], depth + 1);
+    const found = txHashFrom(ownValue(record, key), depth + 1);
     if (found !== undefined) return found;
   }
   for (const key of ["receipt", "settlement", "paymentResponse", "response"]) {
-    if (!Object.hasOwn(record, key)) continue;
-    const found = txHashFrom(record[key], depth + 1);
+    const found = txHashFrom(ownValue(record, key), depth + 1);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -399,14 +398,14 @@ function txHashFrom(value: unknown, depth = 0): string | undefined {
 
 function successFlag(value: unknown, depth = 0): boolean | undefined {
   if (depth > 3) return undefined;
-  const record = asRecord(value);
+  const record = snapshotOwnRecord(value);
   if (record === undefined) return undefined;
   for (const key of ["success", "ok", "settled"]) {
-    if (Object.hasOwn(record, key) && typeof record[key] === "boolean") return record[key];
+    const candidate = ownValue(record, key);
+    if (typeof candidate === "boolean") return candidate;
   }
   for (const key of ["receipt", "settlement", "paymentResponse", "response"]) {
-    if (!Object.hasOwn(record, key)) continue;
-    const nested = successFlag(record[key], depth + 1);
+    const nested = successFlag(ownValue(record, key), depth + 1);
     if (nested !== undefined) return nested;
   }
   return undefined;
@@ -421,7 +420,7 @@ export function readPaymentResponse(raw: string | undefined): PaymentResponseObs
   if (!decoded.ok) {
     return { present: true, decoded: false, success: false, txHash: null, error: decoded.error };
   }
-  const value = decoded.value;
+  const value = snapshotOwnRecord(decoded.value);
   const txHash = txHashFrom(value) ?? null;
   const flag = successFlag(value);
   // A hash with no explicit success flag is not evidence: the header can be
@@ -468,7 +467,7 @@ async function rpcCall(
     } catch {
       return { ok: false, error: "RPC response is not JSON" };
     }
-    const envelope = asRecord(parsed);
+    const envelope = snapshotOwnRecord(parsed);
     if (envelope === undefined) return { ok: false, error: "RPC response is not a JSON object" };
     if (Object.hasOwn(envelope, "error") && envelope["error"] !== undefined && envelope["error"] !== null) {
       return { ok: false, error: `RPC error: ${JSON.stringify(envelope["error"])}` };
@@ -503,7 +502,7 @@ function findTransfer(receipt: Record<string, unknown>, quote: PayQuote, from: H
   const expectedFrom = addressTopic(from);
   const expectedTo = addressTopic(quote.payTo);
   for (let index = 0; index < logs.length; index += 1) {
-    const log = asRecord(logs[index]);
+    const log = snapshotOwnRecord(logs[index]);
     if (log === undefined) continue;
     const address = log["address"];
     if (typeof address !== "string" || !isAddress(address) || !isAddressEqual(address, quote.asset)) continue;
@@ -557,7 +556,7 @@ export async function verifySettlement(
 
   const call = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [txHash], fetcher, timeoutMs);
   if (!call.ok) return { kind: "checked", ok: false, detail: call.error ?? "RPC call failed" };
-  const receipt = asRecord(call.result);
+  const receipt = snapshotOwnRecord(call.result);
   if (receipt === undefined) return { kind: "checked", ok: false, detail: "the RPC returned no transaction receipt" };
   // A receipt returned for a different transaction would still carry a valid
   // status and Transfer log. Bind the receipt to the exact hash we asked for,

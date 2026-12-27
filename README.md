@@ -2,7 +2,7 @@
 
 对 Kite 链上的 x402 收费 API 做**黑盒一致性检查**的命令行工具。输入一个 URL，输出「这个服务是否按 x402 v2 的约定收费」。
 
-当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（8 断言）与 **C8：环境自检**（9 项），共 487 个自动化测试与 CI（含 `--reporter junit` / `--reporter sarif` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、按 `transactionHash` / `to` / `status` / `blockNumber` 绑定收据并核验链上 Transfer 与收据区块的 `authorizationState(payer, nonce)`；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
+当前版本 `0.2.0`，已实现 **C1：清单一致性**（12 断言）、**C2：402 挑战结构**（10 断言）、**C3：授权可构造**（14 断言）、**C4：结算时序**（12 断言）、**C5：重放与幂等**（14 断言）、**C6：facilitator 故障语义**（13 断言）、**C7：显式 opt-in 实盘付款证据**（8 断言）与 **C8：环境自检**（9 项），共 498 个自动化测试与 CI（含 `--reporter junit` / `--reporter sarif` 输出）。C4 / C5 / C6 用独立 mock 日志产生观测，只测内置合成卖家。C1 的 `verify-manifest` 对真实端点发 HTTP 探针，但不付款、不结算、不读链。`check <url> --pay` 是唯一会真实花钱的路径：签名、提交、按 `transactionHash` / `to` / `status` / `blockNumber` 绑定收据并核验链上 Transfer 与收据区块的 `authorizationState(payer, nonce)`；私钥只从环境变量读且不进入报告。**仓库仍无 live 记录**：现有 `--pay` 测试使用公开测试键与本地回环服务，不是真实结算。
 
 ```
 $ x402conf check http://localhost:8080/v1/echo

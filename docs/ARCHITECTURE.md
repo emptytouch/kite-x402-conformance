@@ -15,7 +15,7 @@ kite-x402-conformance/
 │  ├─ index.ts                # 库入口（供程序化调用）
 │  ├─ checks/
 │  │  ├─ types.ts             # CheckResult 模型与 pass/fail/skip 构造器
-│  │  ├─ parse.ts             # C2/C3 共用的字段别名读取
+│  │  ├─ parse.ts             # C1/C2/C3/C7 共用的字段别名读取、自有属性隔离与一次性快照
 │  │  ├─ c1-manifest.ts       # C1：清单一致性（12 条断言，纯函数）
 │  │  ├─ c2-challenge.ts      # C2：402 挑战结构（10 条断言）
 │  │  ├─ c3-authorization.ts  # C3：授权可构造（14 条断言）
@@ -52,6 +52,8 @@ kite-x402-conformance/
 │  ├─ replay-runner.test.ts   # C5 runner 八种模式、场景隔离、缓存自报反证、CLI 契约
 │  ├─ eip712.test.ts          # 手写编码与 viem 逐字节比对、黄金值、签名解析
 │  ├─ wire.test.ts            # 编解码与畸形输入
+│  ├─ wire-reference-model.test.ts # wire 头候选解码的独立参考模型
+│  ├─ parse-alias-reference-model.test.ts # 共享别名读取与一次性快照的独立参考模型
 │  └─ networks.test.ts        # 网络归一化与确证标记
 ├─ examples/
 │  ├─ mock-seller.ts          # 合成卖家：正常 / 坏样本两种模式的演示数据
@@ -91,7 +93,7 @@ kite-x402-conformance/
 | `sandbox/mock-services.ts` | 独立 mock upstream / facilitator / cache；各自持有可 drain 的请求日志 | 判定合规性 |
 | `sandbox/seller.ts` | C4 被测合成卖家，7 种模式（含 6 种结算时序缺陷） | 采集观测；它只是被测对象 |
 | `sandbox/replay-seller.ts` | C5 有状态被测卖家，按场景隔离签名/nonce 状态，8 种模式（含 7 种缺陷） | 采集观测；它只是被测对象 |
-| `checks/parse.ts` | 字段别名读取（`amount`/`maxAmountRequired` 等），一份规则两处复用 | 判断合规性 |
+| `checks/parse.ts` | 字段别名读取（`amount`/`maxAmountRequired` 等），`ownValue()` 只读自有属性、`snapshotOwnRecord()` 一次性复制为 null-prototype 快照，供 C1/C2/C3/C7 共用 | 判断合规性；改动 C4/C5 的原型继承拒绝契约 |
 | `eip712.ts` | 手写 EIP-712 域分隔符与结构散列、EIP-3009 摘要、65 字节签名解析（含 v 与低 s 判定） | 决定断言级别 |
 
 依赖方向：`cli → probes → sandbox → checks → (wire, networks, eip712)`，另有 `cli → checks` 与 `cli → live/pay → checks`。`config` 只被 `cli` 使用；`verify` 不读环境变量。`checks` 内部不发请求、不读环境变量，因此可以用固定输入做单测——C3 的 `now` 也是这样从 runner 注入的，否则测试会随系统时钟漂移。runner 可以以任何方式产生观测，但 C4 / C5 的 `settled` / `upstreamCalled` / `cacheHit` 必须来自独立 mock 日志；seller 自报的头部只进入 `responseHeaders` 作证据，不参与判定。`verify` 与 `verify-replay` 都不读环境变量。

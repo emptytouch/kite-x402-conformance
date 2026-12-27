@@ -10,7 +10,7 @@ npm run build      # 产出 dist/
 npm run check      # 上面三步串起来，提交前必跑
 ```
 
-当前基线：**22 个测试文件 / 487 个用例全绿**（`typecheck` 无输出即通过）。其中 C1 判定层 31 个、C2 挑战结构 28 个、C3 授权 54 个、C4 判定层 25 个、C5 判定层 34 个、C4 sandbox runner 与 CLI 契约 19 个、C5 sandbox runner 与 CLI 契约 21 个、C1 清单解析 / HTTP 探针 runner 与 CLI 契约 41 个、CLI 用法错误退出码与参数校验 7 个、JUnit reporter 23 个、SARIF reporter 13 个、报告层跨格式一致性 9 个、C6 判定层 23 个、C6 runner 与 CLI 契约 12 个、C8 判定层 11 个、C8 RPC 探针 11 个、**C7 判定层 26 个、C7 runner 与 `--pay` CLI 契约 60 个**、EIP-712 16 个、EIP-712 签名边界参考模型 6 个、网络 9 个、wire 8 个。
+当前基线：**24 个测试文件 / 498 个用例全绿**（`typecheck` 无输出即通过）。其中 C1 判定层 31 个、C2 挑战结构 28 个、C3 授权 54 个、C4 判定层 25 个、C5 判定层 34 个、C4 sandbox runner 与 CLI 契约 19 个、C5 sandbox runner 与 CLI 契约 21 个、C1 清单解析 / HTTP 探针 runner 与 CLI 契约 41 个、CLI 用法错误退出码与参数校验 7 个、JUnit reporter 23 个、SARIF reporter 13 个、报告层跨格式一致性 9 个、C6 判定层 23 个、C6 runner 与 CLI 契约 12 个、C8 判定层 11 个、C8 RPC 探针 11 个、**C7 判定层 26 个、C7 runner 与 `--pay` CLI 契约 60 个**、EIP-712 16 个、EIP-712 签名边界参考模型 6 个、网络 9 个、wire 8 个、**wire 独立参考模型 5 个、共享 payload 别名与快照参考模型 6 个**。
 
 ## 覆盖场景
 
@@ -18,6 +18,7 @@ npm run check      # 上面三步串起来，提交前必跑
 |---|---|
 | `test/c2-challenge.test.ts`（28） | 完整合规载荷全过；非 402；缺头；头不可解码；非 v2；网络错误；数字 chainId；地址非法；收款方不一致；未配置收款方时 skip；金额 `0` / `12.5` / `-5` / `1e6` 四种非法；`amount` 别名；`accepts` 为对象；无支付选项；**金额别名冲突 fail-closed、同值别名放行、payTo/asset/network 冲突 fail-closed、地址大小写与 CAIP-2/裸链号等价放行** |
 | `test/wire.test.ts`（8） | base64 往返；裸 JSON；base64url；百分号编码；垃圾输入 fail-closed；空值；header 名大小写 |
+| `test/wire-reference-model.test.ts`（5） | 独立参考模型（手写 base64/base64url/percent 编解码与候选集合，不调用生产解码函数推导期望值）：7 种载荷 × 6 种编码形式一致、11 种畸形/空值 fail-closed、首候选顺序优先、header 名大小写无关且保留首次匹配、`encodeHeaderValue` 往返 |
 | `test/networks.test.ts`（9） | 链 id 常量；未确证网络不伪造端点；CAIP-2 / 数字 / 字符串归一化；跨网络拒绝；缺失值 fail-closed |
 | `test/c3-authorization.test.ts`（54） | 完整载荷 14 条全过；挑战缺失/不可解码/无选项；载荷缺失/不可解码；v1 载荷拒绝；`accepted` 缺失与漂移；收款方与金额不符；零地址与自转；`extra` 缺失；窗口未开始/即将过期/恰好 6 秒/倒置/按注入时刻评估；`maxTimeoutSeconds` 告警与覆盖；v=0/1；高 s；ERC-6492 skip；内容不符；域版本与 chainId 归因；字段别名与多问题上报；**金额/payTo/asset/network 冲突 fail-closed、地址大小写与 CAIP-2/裸链号等价放行、无关歧义 option 不连累干净付款、`accepted` 缺失时 fallback 歧义写入诊断** |
 | `test/eip712.test.ts`（16） | 域分隔符与摘要对齐 viem；固定黄金值；只改 version/chainId/name 时摘要变化；结构散列逐字段敏感；签名恢复；v=0/1 与高 s 判定；长度/非 hex/越界 v 拒绝 |
@@ -36,6 +37,7 @@ npm run check      # 上面三步串起来，提交前必跑
 | `test/sarif-report.test.ts`（13） | SARIF 2.1.0 `$schema` / `version` / `runs[0].tool.driver.rules` 结构；规则去重与 `pass` 不生成 finding；`skip` 进 `run.properties.skippedChecks` 而非当作通过；`critical` → `error`、`warning` → `warning` 映射；`durationMs` 非法值省略、notes 与 summary 保留；C0 控制字符 / 孤立 surrogate / U+FFFE 清洗且有效代理对保留；CLI 五个判定命令共享 `--reporter sarif`、未知 reporter 与 `--json` 冲突 exit 3 |
 | `test/reporter-consistency.test.ts`（9） | 共享 `sanitizeReportText` 在 SARIF / JUnit / 包根导出一致；恶意 id / title / detail / notes / target 下的非法 Unicode 与 XML 字符清洗、有效代理对保留；清洗后 id 碰撞不产生重复 `driver.rules`，所有 `ruleId` 与 `skippedChecks[].id` 可解析；37 条确定性结果矩阵跨 SARIF / JUnit 计数一致；`critical` / `warning` 映射与 skip 不降级为 pass；`verify --defect free-access` 在 terminal / json / junit / sarif 四种 reporter 下退出码与失败断言 id 完全一致 |
 | `test/manifest-runner.test.ts`（41） | JSON / YAML / YAML BOM 清单解析；JSON number 与 YAML 裸数字金额拒绝；前导零与路径逃逸 / fragment / network-path reference 拒绝；UTF-8 BOM、行尾注释、无缩进序列接受；注入 fetcher 做真实 402 响应 → `ObservedEntry` 生成；network 从支付选项读取而非顶层冲突值；**金额/payTo/asset/network 别名冲突 → runner 错误、同值别名、地址大小写与 CAIP-2/裸链号等价放行**；unsafe number 诊断；非 402 / 无头响应的占位值触发 `c1.challenge-shape` 失败与级联 skip；头存在但不可解码 → runner 错误；来源判定（`static-file` / `well-known` / `unknown`）；**loopback 八种写法归一化为同机、三类不同 origin 不误判**；CLI 位置参数拒绝、来源互斥、parse failure 与全 skip 退出码 3 |
+| `test/parse-alias-reference-model.test.ts`（6） | 独立参考模型（自有属性读取、别名顺序、unsafe integer、地址与网络等价，不调用生产 reader 推导期望值）：4 种子 × 60 步确定性语料共 240 条覆盖 `pickString` / `pickStringWithConflict` / `pickRaw` / `pickRawWithConflict` / `unsafeIntegerFields`；规范别名顺序、等价放行与歧义 fail-closed；`asRecord` 保留为 type guard 而 `ownValue` 拒绝继承字段；`snapshotOwnRecord` 一次性复制到 null-prototype 且 getter 只读一次；嵌套 `pickRecord` / `pickPaymentOptions` 每个对象恰好读一次；污染 `Object.prototype` 后 C2 精确 5 项 fail、`readQuote()` 拒绝报价 |
 
 **未覆盖**：真实 Kite 网络上的结算、真实 facilitator、真实资金。`--pay` 的自动化测试确实走了签名 → 提交 → 收据 → 链上核验的完整代码路径，但 HTTP 与 JSON-RPC 全部用注入 fetcher 或 `127.0.0.1` 临时端口的合成服务，私钥是公开的 Hardhat 测试键（零余额），tx hash 与区块号来自 mock RPC；测试不访问外网。链上收据核验的**逻辑**被覆盖（transactionHash / to / status / blockNumber、Transfer 四项、收据区块的 authorizationState、RPC error 全部 fail-closed），但没有被真实链上交易验证过。手工对本机合成卖家发真实 HTTP 的演示见 `docs/EVIDENCE.md`；那仍不是 live 记录。
 
@@ -63,6 +65,8 @@ C7 的非假绿验证（在仓库外的临时副本上改一处、跑同一套�
 SARIF reporter 的非假绿验证：在临时副本上做五项非等价变异，分别把 `level` 反转（critical→warning）、丢弃 `skippedChecks`、关闭 C0 控制字符清洗、关闭孤立 surrogate 清洗、移除 CLI 的 `sarif` 分支，同一套测试中分别有 3 / 2 / 2 / 1 / 6 个用例变红，恢复后 `src/report/sarif.ts` 与 `src/cli.ts` 字节一致且全量 468/468 通过。测试 455→468（新增 `test/sarif-report.test.ts` 13 个）。
 
 C7 链上证据绑定与报告层一致性的非假绿验证（9 项非等价变异，恢复后 `src/live/pay.ts` / `src/report/sanitize.ts` / `src/report/sarif.ts` / `src/report/junit.ts` 字节一致且全量 487/487 通过）：① 关闭 `receipt.transactionHash` 绑定 → 2 红；② 关闭 `receipt.to` 绑定 → 1 红；③ 关闭 `blockNumber` 存在性校验 → 1 红；④ `authorizationState` 改回 `latest` 查询 → 2 红；⑤ 去掉区块号规范化（前导零 / 大写 `0X` 归一）→ 1 红；⑥ SARIF `driver.rules` 改用未清洗 `result.id` 作去重键 → 1 红；⑦ 关闭 C0 控制字符清洗 → 2 红；⑧ 关闭孤立 surrogate 修复 → 2 红；⑨ 关闭 JUnit `&` 转义 → 1 红。测试 468→487（C7 runner +10、报告层一致性 +9）。
+
+共享 payload 快照与 wire 独立参考模型的非假绿验证（9 项非等价变异，恢复后 `src/checks/parse.ts` 与 `src/wire.ts` 字节一致且全量 498/498 通过）：① `ownValue` 回退 `record[key]` → 1 红；② `snapshotOwnRecord` 直接返回原对象（去掉 null-prototype 快照边界）→ 2 红；③ `unsafeIntegerFields` 漏掉 unsafe 整数（只查非有限数）→ 2 红；④ `pickPaymentOptions` 改回 `asRecord`（不快照 option）→ 1 红；⑤ 去掉 percent 解码 → 2 红；⑥ 去掉全部 base64/base64url 解码 → 2 红；⑦ `findHeader` 改为大小写敏感 → 1 红；⑧ 两处别名冲突检测改为忽略 → 2 红；⑨ 两处别名归一化改为原始文本比较 → 2 红。测试 487→498（新增 2 个参考模型文件共 11 个用例）。
 
 修复 A 的独立复审又发现一个由修复引入的**误判回归**：runner 原只用 `pickPaymentOption` 取挑战的第一个 `accepts`，一个真正多链的服务（挑战同时广告 2368 + 2366）只会产出 2368 一条观测，反向检查于是把 2366 当成「从未观测的虚假链」误判 critical fail。现 runner 改为对**每个 `accepts` 选项**各产出一条观测（每个 option 独立做别名冲突与 unsafe number 检查），非法多链声明仍被反向检查抓到，合法多链不再误判。变异反证：把 runner 改回只取首选项 →「observes every advertised option」用例变红，恢复后全绿。
 

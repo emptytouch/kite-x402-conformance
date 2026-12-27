@@ -17,6 +17,32 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
+ * One-shot snapshot of an untrusted payload object's own enumerable properties.
+ *
+ * A null-prototype target closes two gaps for shared payload readers:
+ *   - prototype pollution cannot inject `amount` / `payTo` / `network`;
+ *   - accessor-backed fields cannot change between validation and verdict,
+ *     because no downstream reader touches the original object again.
+ *
+ * C4/C5 snapshot their own observation inputs separately and rely on `asRecord`
+ * preserving inherited properties so they can explicitly reject pollution.
+ */
+export function snapshotOwnRecord(value: unknown): Record<string, unknown> | undefined {
+  const source = asRecord(value);
+  if (source === undefined) return undefined;
+  const snapshot: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    snapshot[key] = source[key];
+  }
+  return snapshot;
+}
+
+/** Read an own property only; inherited values are never a usable payload field. */
+export function ownValue(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/**
  * Read the first non-empty value among `keys` as a string.
  *
  * Numbers are stringified because some builds emit `chainId: 2368` and
@@ -28,7 +54,7 @@ export function pickString(
   keys: readonly string[],
 ): string | undefined {
   for (const key of keys) {
-    const value = record[key];
+    const value = ownValue(record, key);
     if (typeof value === "string" && value.trim().length > 0) return value.trim();
     // A number above 2^53 was already rounded by JSON.parse. Stringifying it
     // turns a wrong value into a plausible decimal string, so refuse it here;
@@ -106,7 +132,7 @@ export function pickStringWithConflict(
   let firstComparable: string | undefined;
   const conflicting: string[] = [];
   for (const key of keys) {
-    const raw = record[key];
+    const raw = ownValue(record, key);
     let candidate: string | undefined;
     if (typeof raw === "string" && raw.trim().length > 0) candidate = raw.trim();
     else if (typeof raw === "number" && Number.isSafeInteger(raw)) candidate = String(raw);
@@ -140,7 +166,7 @@ export function pickRawWithConflict(
   let firstComparable: string | undefined;
   const conflicting: string[] = [];
   for (const key of keys) {
-    const raw = record[key];
+    const raw = ownValue(record, key);
     if (raw === undefined || raw === null) continue;
     let candidate: string | undefined;
     if (typeof raw === "string" && raw.trim().length > 0) candidate = raw.trim();
@@ -172,7 +198,10 @@ export function unsafeIntegerFields(
   record: Record<string, unknown>,
   keys: readonly string[],
 ): readonly string[] {
-  return keys.filter((key) => typeof record[key] === "number" && !Number.isSafeInteger(record[key]));
+  return keys.filter((key) => {
+    const value = ownValue(record, key);
+    return typeof value === "number" && !Number.isSafeInteger(value);
+  });
 }
 
 /**
@@ -184,7 +213,7 @@ export function unsafeIntegerFields(
  */
 export function pickRaw(record: Record<string, unknown>, keys: readonly string[]): unknown {
   for (const key of keys) {
-    const value = record[key];
+    const value = ownValue(record, key);
     if (value === undefined || value === null) continue;
     if (typeof value === "string" && value.trim().length === 0) continue;
     return value;
@@ -197,7 +226,7 @@ export function pickRecord(
   keys: readonly string[],
 ): Record<string, unknown> | undefined {
   for (const key of keys) {
-    const value = asRecord(record[key]);
+    const value = snapshotOwnRecord(ownValue(record, key));
     if (value !== undefined) return value;
   }
   return undefined;
@@ -212,10 +241,10 @@ export function pickRecord(
  * that choice invalid would be a false failure.
  */
 export function pickPaymentOptions(decoded: Record<string, unknown>): Record<string, unknown>[] {
-  const accepts = decoded["accepts"];
+  const accepts = ownValue(decoded, "accepts");
   const entries = Array.isArray(accepts) ? accepts : [accepts];
   return entries.flatMap((entry) => {
-    const option = asRecord(entry);
+    const option = snapshotOwnRecord(entry);
     return option === undefined ? [] : [option];
   });
 }

@@ -5,7 +5,7 @@ import { chainIdFromNetworkField, KITE_NETWORKS, matchNetwork, type KiteNetworkN
 import { decodeHeaderValue, findHeader } from "../wire.js";
 import {
   AMOUNT_ALIASES,
-  asRecord,
+  snapshotOwnRecord,
   normaliseAddress,
   pickPaymentOption,
   pickRaw,
@@ -114,7 +114,7 @@ export function checkChallenge(input: ChallengeInput): CheckResult[] {
   }
   results.push(pass("c2.decode", "header decodes to JSON", "parsed as JSON"));
 
-  const envelope = asRecord(decoded.value);
+  const envelope = snapshotOwnRecord(decoded.value);
   if (envelope === undefined) {
     results.push(fail("c2.version", "x402 version is 2", "decoded payload is not a JSON object"));
     return results;
