@@ -101,7 +101,7 @@ skip 规则（级联，skip 永远不等于通过）：
 
 **探针的可信观测。** 对清单声明的每个 path 发一次真实 `GET`，从 HTTP 响应状态码与 `PAYMENT-REQUIRED` 头解码生成 `ObservedEntry`。观测值只来自这次真实响应，不采信清单自己写的「实测结果」，也不采信服务端任何自报的「结算/缓存」字段。头解码复用 `decodeHeaderValue`（支持 base64 / base64url / URL 编码 / 裸 JSON）。字段别名与 C2 共用 `pickRaw` / `pickPaymentOption`。**没有** `PAYMENT-REQUIRED` 头、或返回状态不是 402，是有效观测（服务确实没给挑战），交给 `c1.challenge-shape` 判失败，runner 用固定占位值保持判定层输入合法、不猜测真实字段。但头**存在却解不出 JSON**、或解出的文档缺必需支付字段，属于 runner 错误：无法从真实响应构造可信观测，此时退出码 3，不让「解析不出来」伪装成「值不一致」。
 
-**失败语义。** 传输错误（连接失败、超时、DNS）是 runner 错误，整次执行退出码 3，不出 conformance 结论；因为「没连上」不等于「服务不一致」。单个端点返回的不是 402，属于有效观测，交给判定层判 `c1.challenge-shape` 失败。`--base-url` 必须显式给出，路径按原字符串拼接（runner 不做 trailing slash / query 规范化，清单声明的 path 就是待测 path）。
+**失败语义。** 传输错误（连接失败、超时、DNS）是 runner 错误，整次执行退出码 3，不出 conformance 结论；因为「没连上」不等于「服务不一致」。单个端点返回的不是 402，属于有效观测，交给判定层判 `c1.challenge-shape` 失败。`--base-url` 必须显式给出，路径按原字符串拼接（runner 不做 trailing slash / query 规范化，清单声明的 path 就是待测 path）。为保证声明路径与实测路径不漂移，清单解析器与探针均拒绝在 WHATWG `new URL()` 下会改写的 path：反斜杠（特殊 scheme 下等价 `/`）、解码后为 `.` / `..` 的点段（含 `%2e`）、`%2F` / `%5C` 编码分隔符、控制字符、空白、fragment 与 network-path reference；否则 `/v1\..\admin` 会被解析为 `/admin`，而 C1 仍以声明路径比对自身给出 12/12 全绿。
 
 **CLI。** `x402conf verify-manifest --manifest <path> --base-url <url> [--timeout <ms>] [--source <source>] [--json]`；`--manifest-url <url>` 用于 `well-known` 来源。`--source` 只能确认 runner 的来源判定，不能把 `unknown` 升级为独立来源。多余位置参数显式拒绝（Commander 默认吞掉，会造成假绿）。`source=unknown` 或「0 pass 且只有 skip」时退出码 3，不把全 skip 当通过。JSON 输出包含解析后的 manifest、探针生成的 observed、source 与原始结果，便于独立审计。
 

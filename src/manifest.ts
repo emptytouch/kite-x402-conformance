@@ -31,23 +31,64 @@ const PATH_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\uD800-\uDFFF]/;
 // the URL layer. WHATWG URL keeps them encoded, but a downstream decoder
 // resolving them would escape the target origin.
 const ENCODED_SEPARATOR_RE = /%2f|%5c/i;
+const URL_SENTINEL = new URL("https://x402.invalid/");
 
-function validPath(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= 512 &&
-    value.startsWith("/") &&
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    // A malformed escape is left literal by WHATWG URL too.
+    return segment;
+  }
+}
+
+function pathSegments(path: string): string[] {
+  return path.split("?", 1)[0]!.split(/[\\/]/).map(decodeSegment);
+}
+
+/**
+ * True when WHATWG URL resolution preserves the declared path segment by
+ * segment. `new URL()` treats `\` as `/` and collapses `.` / `..` segments, so
+ * a path containing either would probe a different endpoint than declared
+ * while C1 still compares the declared path against itself (a false green).
+ */
+export function isVerbatimPath(value: string): boolean {
+  // WHATWG treats `\` as `/` in special schemes; splitting on both would hide
+  // the difference, so reject it explicitly before comparing segments.
+  if (
+    value.length === 0 ||
+    value.length > 512 ||
+    !value.startsWith("/") ||
     // "//host" and "/\host" are network-path references: new URL() would
     // resolve them to a different origin, escaping the service under test.
-    !value.startsWith("//") &&
-    !value.startsWith("/\\") &&
+    value.startsWith("//") ||
+    value.startsWith("/\\") ||
     // A fragment is never sent over HTTP, so the declared path would not be
     // the path actually probed.
-    !value.includes("#") &&
-    !/\s/.test(value) &&
-    !PATH_CONTROL_RE.test(value) &&
-    !ENCODED_SEPARATOR_RE.test(value)
+    value.includes("#") ||
+    value.includes("\\") ||
+    /\s/.test(value) ||
+    PATH_CONTROL_RE.test(value) ||
+    ENCODED_SEPARATOR_RE.test(value)
+  )
+    return false;
+  let resolved: URL;
+  try {
+    resolved = new URL(value, URL_SENTINEL);
+  } catch {
+    return false;
+  }
+  if (resolved.origin !== URL_SENTINEL.origin) return false;
+  const declared = pathSegments(value);
+  const actual = pathSegments(resolved.pathname);
+  return (
+    declared.length === actual.length &&
+    declared.every((segment, index) => segment === actual[index])
   );
+}
+
+function validPath(value: string): boolean {
+  return isVerbatimPath(value);
 }
 
 /** Normalise a parsed scalar without ever stringifying a JSON number. */

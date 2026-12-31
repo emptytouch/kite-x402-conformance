@@ -24,6 +24,7 @@ import {
   unsafeIntegerFields,
 } from "../checks/parse.js";
 import type { CheckResult } from "../checks/types.js";
+import { isVerbatimPath } from "../manifest.js";
 import { chainIdFromNetworkField } from "../networks.js";
 import { decodeHeaderValue, findHeader } from "../wire.js";
 
@@ -237,6 +238,10 @@ export async function runManifestProbes(
     const resolved = new URL(entry.path, base);
     if (resolved.origin !== base.origin || resolved.protocol !== base.protocol)
       throw new Error(`declared path escapes the target origin: ${entry.path}`);
+    if (!isVerbatimPath(entry.path))
+      throw new Error(
+        `declared path does not survive URL resolution: ${entry.path}`,
+      );
     const target = resolved.toString();
     let response: { status: number; headers: Record<string, string> };
     try {
